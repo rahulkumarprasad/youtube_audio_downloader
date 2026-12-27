@@ -4,61 +4,55 @@
     <meta charset="UTF-8">
     <title>Active Downloads</title>
     <style>
-        body {
-            font-family: Arial, sans-serif;
-            margin: 20px;
-        }
-        .download-card {
-            margin: 16px 0;
-            padding: 16px;
-            border: 1px solid #d0d0d0;
-            border-radius: 8px;
-            background: #f9f9f9;
-        }
-        .status {
-            font-weight: bold;
-            color: #0a7b00;
-        }
-        progress {
-            width: 100%;
-            max-width: 500px;
-            height: 18px;
-            margin-top: 8px;
-        }
-        a {
-            color: #0056b3;
-            text-decoration: none;
-        }
-        a:hover {
-            text-decoration: underline;
-        }
-        .nav {
-            margin-bottom: 20px;
-        }
+        body { font-family: Arial, sans-serif; margin: 20px; }
+        .download-card { margin: 16px 0; padding: 16px; border: 1px solid #d0d0d0; border-radius: 8px; background: #f9f9f9; }
+        .status { font-weight: bold; color: #0a7b00; }
+        progress { width: 100%; max-width: 500px; height: 18px; margin-top: 8px; }
+        .nav { margin-bottom: 20px; }
     </style>
 </head>
 <body>
     <div class="nav">
         <a href="/">Home</a>
-        &nbsp;|&nbsp;
+        |
         <a href="/downloads">Downloads</a>
     </div>
 
     <h2>Active Downloads</h2>
+    <div id="jobs"></div>
+    <p id="empty">No active downloads right now.</p>
 
-    {% if rows %}
-        {% for item in rows %}
-        <div class="download-card">
-            <div><strong>URL:</strong> {{ item.url }}</div>
-            <div><strong>Mode:</strong> {{ 'Playlist' if item.playlists else 'Single video' }}</div>
-            <div><strong>Started:</strong> {{ item.started_at }}</div>
-            <div class="status">Status: {{ item.status }}</div>
-            <progress value="{{ item.progress }}" max="100"></progress>
-            <div><strong>Progress:</strong> {{ item.progress }}%</div>
-        </div>
-        {% endfor %}
-    {% else %}
-        <p>No active downloads right now.</p>
-    {% endif %}
+    <script>
+        const jobsEl = document.getElementById("jobs");
+        const emptyEl = document.getElementById("empty");
+
+        function render(jobs) {
+            jobsEl.innerHTML = "";
+            emptyEl.style.display = jobs.length ? "none" : "block";
+            jobs.forEach(item => {
+                const card = document.createElement("div");
+                card.className = "download-card";
+                card.innerHTML = `
+                    <div><strong>URL:</strong> ${item.url || ""}</div>
+                    <div><strong>Mode:</strong> ${item.playlists ? "Playlist" : "Single video"}</div>
+                    <div><strong>Started:</strong> ${item.started_at || ""}</div>
+                    <div class="status">Status: ${item.status}</div>
+                    <div>${item.message || ""}</div>
+                    <progress value="${item.progress || 0}" max="100"></progress>
+                    <div><strong>Progress:</strong> ${item.progress || 0}%</div>
+                `;
+                jobsEl.appendChild(card);
+            });
+        }
+
+        async function refresh() {
+            const response = await fetch("/jobs");
+            const data = await response.json();
+            render(data.jobs || []);
+        }
+
+        refresh();
+        setInterval(refresh, 1000);
+    </script>
 </body>
 </html>

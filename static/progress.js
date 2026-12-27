@@ -1,107 +1,151 @@
-const form=document.getElementById("form");
-const bar=document.getElementById("bar");
-const statusMessage=document.getElementById("statusMessage");
-const submitBtn=document.getElementById("submitBtn");
+const form = document.getElementById("form");
+const bar = document.getElementById("bar");
+const statusMessage = document.getElementById("statusMessage");
+const submitBtn = document.getElementById("submitBtn");
+const urlInput = document.getElementById("url");
+const playlistCheckbox = document.getElementById("playlists");
+const urlHint = document.getElementById("urlHint");
 
-function setStatus(message, isError=false) {
+function setStatus(message, isError = false) {
     statusMessage.textContent = message;
     statusMessage.style.color = isError ? "#b22222" : "#0b5fff";
 }
 
-form.onsubmit=async(e)=>{
-    e.preventDefault();
-    bar.value=0;
+function resetForm() {
+    submitBtn.disabled = false;
+    submitBtn.textContent = "Download";
+}
+
+function finishDownload(job) {
+    const skipped = job.skipped || [];
+    let message = "Download complete. Check the Downloads page.";
+    if (skipped.length > 0) {
+        const firstReasons = skipped.slice(0, 3).map(item => item.reason || "unknown reason");
+        message = `Download complete. ${skipped.length} video(s) were skipped: ${firstReasons.join("; ")}`;
+    }
+    setStatus(message);
+    resetForm();
+    window.location.href = "/downloads";
+}
+
+function pollJob(jobId) {
+    const timer = setInterval(async () => {
+        try {
+            const response = await fetch(`/jobs/${jobId}`);
+            const job = await response.json();
+            if (!response.ok) {
+                clearInterval(timer);
+                setStatus(job.message || "Could not read download progress.", true);
+                resetForm();
+                return;
+            }
+            bar.value = job.progress || 0;
+            if (job.message) {
+                setStatus(job.message, job.status === "failed");
+            }
+            if (job.status === "completed") {
+                clearInterval(timer);
+                finishDownload(job);
+            } else if (job.status === "failed") {
+                clearInterval(timer);
+                setStatus(job.error || job.message || "Download failed.", true);
+                resetForm();
+            }
+        } catch (error) {
+            clearInterval(timer);
+            setStatus("Network error while checking download progress.", true);
+            resetForm();
+        }
+    }, 500);
+}
+
+async function startDownload(formData) {
+    const response = await fetch("/start", { method: "POST", body: formData });
+    const result = await response.json();
+    return { response, result };
+}
+
+async function inspectUrl() {
+    const value = urlInput.value.trim();
+    if (!value) {
+        urlHint.textContent = "";
+        return;
+    }
+    try {
+        const response = await fetch(`/inspect?url=${encodeURIComponent(value)}`);
+        const result = await response.json();
+        if (!response.ok) {
+            urlHint.textContent = result.message || "This does not look like a supported YouTube link.";
+            return;
+        }
+        if (result.playlist_only || result.channel) {
+            playlistCheckbox.checked = true;
+            urlHint.textContent = result.channel
+                ? "Channel link detected. Playlist mode is required and has been enabled."
+                : "Playlist link detected. The full playlist will be downloaded.";
+        } else if (result.mix) {
+            urlHint.textContent = playlistCheckbox.checked
+                ? "Mix detected. The Mix will be downloaded."
+                : "Mix detected. Only this video will be downloaded unless playlist mode is enabled.";
+        } else if (result.playlist_id) {
+            urlHint.textContent = playlistCheckbox.checked
+                ? "This video is part of a playlist. The playlist will be downloaded."
+                : "This video is part of a playlist. Only this video will be downloaded unless playlist mode is enabled.";
+        } else {
+            urlHint.textContent = `Detected ${result.kind.replaceAll("_", " ")} link.`;
+        }
+    } catch (error) {
+        urlHint.textContent = "";
+    }
+}
+
+let inspectTimer = null;
+function scheduleInspect() {
+    clearTimeout(inspectTimer);
+    inspectTimer = setTimeout(inspectUrl, 250);
+}
+
+urlInput.addEventListener("blur", inspectUrl);
+urlInput.addEventListener("change", inspectUrl);
+urlInput.addEventListener("input", scheduleInspect);
+urlInput.addEventListener("paste", scheduleInspect);
+
+form.onsubmit = async (event) => {
+    event.preventDefault();
+    bar.value = 0;
     submitBtn.disabled = true;
     submitBtn.textContent = "Downloading...";
-    setStatus("Download started. Please wait...");
+    setStatus("Starting download...");
 
-    const data=new FormData(form);
+    const data = new FormData(form);
 
     try {
-        const response = await fetch("/start",{method:"POST",body:data});
-        const result = await response.json();
+        let { response, result } = await startDownload(data);
 
-        if (response.status === 400 && result.status === "duplicate") {
-            const shouldOverride = confirm("⚠️ This URL already exists in downloads. Do you want to override and download it again?");
+        if (response.status === 409 && result.status === "duplicate") {
+            const shouldOverride = confirm("This video or playlist already exists in downloads. Download it again?");
             if (!shouldOverride) {
-                setStatus("⚠️ " + result.message, true);
-                submitBtn.disabled = false;
-                submitBtn.textContent = "Download";
+                setStatus(result.message, true);
+                resetForm();
                 return;
             }
-
             const overrideData = new FormData(form);
             overrideData.set("override", "true");
-            const overrideResponse = await fetch("/start", { method: "POST", body: overrideData });
-            const overrideResult = await overrideResponse.json();
-
-            if (overrideResponse.status === 400 && overrideResult.status === "duplicate") {
-                setStatus("⚠️ " + overrideResult.message, true);
-                submitBtn.disabled = false;
-                submitBtn.textContent = "Download";
-                return;
-            }
-
-            if (!overrideResponse.ok) {
-                setStatus("⚠️ Download could not start after override. Please try again.", true);
-                submitBtn.disabled = false;
-                submitBtn.textContent = "Download";
-                return;
-            }
-
-            const t2 = setInterval(async()=>{
-                const r=await fetch("/progress");
-                const j=await r.json();
-                bar.value=j.value;
-                if(j.value>=100){
-                    clearInterval(t2);
-                    const skipped = overrideResult.skipped || [];
-                    let message = "✅ Download complete! Check the Downloads page.";
-                    if (skipped.length > 0) {
-                        const firstReasons = skipped.slice(0, 3).map(item => item.reason || "unknown reason");
-                        message = `✅ Download complete. ${skipped.length} video(s) were skipped: ${firstReasons.join("; ")}`;
-                    }
-                    setStatus(message);
-                    submitBtn.disabled = false;
-                    submitBtn.textContent = "Download";
-                    alert(message);
-                    window.location.href="/downloads";
-                }
-            },500);
-            return;
+            ({ response, result } = await startDownload(overrideData));
         }
 
         if (!response.ok) {
-            setStatus("⚠️ Download could not start. Please try again.", true);
-            submitBtn.disabled = false;
-            submitBtn.textContent = "Download";
+            setStatus(result.message || "Download could not start.", true);
+            resetForm();
             return;
         }
 
-        const t=setInterval(async()=>{
-            const r=await fetch("/progress");
-            const j=await r.json();
-            bar.value=j.value;
-            if(j.value>=100){
-                clearInterval(t);
-                const skipped = result.skipped || [];
-                let message = "✅ Download complete! Check the Downloads page.";
-                if (skipped.length > 0) {
-                    const firstReasons = skipped.slice(0, 3).map(item => item.reason || "unknown reason");
-                    const details = firstReasons.join("; ");
-                    message = `✅ Download complete. ${skipped.length} video(s) were skipped: ${details}`;
-                }
-                setStatus(message);
-                submitBtn.disabled = false;
-                submitBtn.textContent = "Download";
-                alert(message);
-                window.location.href="/downloads";
-            }
-        },500);
+        if (result.auto_playlist) {
+            setStatus("Playlist or channel link detected. Downloading the collection...");
+        }
+        pollJob(result.job_id);
     } catch (error) {
-        setStatus("⚠️ Network error while starting the download.", true);
-        submitBtn.disabled = false;
-        submitBtn.textContent = "Download";
+        setStatus("Network error while starting the download.", true);
+        resetForm();
     }
 };
-

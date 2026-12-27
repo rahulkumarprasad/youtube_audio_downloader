@@ -2,26 +2,27 @@ YouTube Audio Downloader
 =======================
 
 What this project is
-- A small Flask web app to download audio from YouTube (single videos or playlists) using yt-dlp.
-- Stores metadata in a local SQLite database and serves downloaded files from the downloads/ folder.
-- Provides a web UI (/, /downloads) and supports packaging playlists as ZIPs.
+- A Flask web app that downloads audio from YouTube with yt-dlp.
+- Accepts watch, youtu.be, Shorts, embed, live, Music, Mix, playlist, and channel links.
+- Stores one database row per downloaded file and serves files from downloads/.
 
 Key files
-- app.py — Flask server and routes
-- downloader/audio_downloader.py — download logic (yt-dlp hooks, ZIP creation)
-- database.py — SQLite helpers (init_db, is_duplicate)
-- config.py — paths and settings
+- app.py — Flask server, validation, and background jobs
+- youtube_urls.py — URL parsing and duplicate keys
+- downloader/audio_downloader.py — download logic
+- database.py — SQLite schema and migration
+- jobs.py — in-memory job tracking
 - templates/*.html, static/progress.js — frontend
-- run.sh (UNIX) and run.bat (Windows) — convenience start scripts
-- requirements.txt — Python dependencies
+- run.bat / run.sh — production start scripts
 
 Prerequisites
 - Python 3.8+
-- ffmpeg (required by yt-dlp to extract audio)
-- Recommended: virtual environment
+- ffmpeg on PATH
+- Deno or Node.js 22+ on PATH (required by yt-dlp for YouTube)
+- Virtual environment recommended
 
 Install
-- Windows (PowerShell/CMD):
+- Windows:
   python -m venv .\.venv
   .\.venv\Scripts\activate
   pip install -r requirements.txt
@@ -31,37 +32,49 @@ Install
   source .venv/bin/activate
   pip install -r requirements.txt
 
-Database migration (if needed)
-- If the DB lacks the zip_file column, run:
-  python update_database_table.py
-  or modify init_db in database.py to include: zip_file TEXT DEFAULT NULL
-
-How to start (scripts)
-- Development (Flask built-in server):
+How to start
+- Recommended:
+  Windows: run.bat
+  macOS / Linux: ./run.sh
+- Direct:
   python app.py
-  Visit: http://localhost:5000
-
-- Production-like (recommended):
-  Windows:
-    run.bat
-  macOS / Linux:
-    ./run.sh
-  Both scripts install deps (if needed) and launch waitress-serve on port 5000.
+- Debug server:
+  set FLASK_DEBUG=1
+  python app.py
 
 How to use
-1. Open the web UI: http://localhost:5000
-2. Paste a YouTube URL. Optionally enable "All playlists" and set "Maximum number of songs".
-3. Click Download. Watch progress bar; finished files are at /downloads.
+1. Open http://localhost:5000
+2. Paste a YouTube URL.
+3. Enable playlist mode for Mix, playlist, or channel collections.
+   Playlist-only and channel links switch to playlist mode automatically.
+4. Watch live progress, then open /downloads.
+
+Supported links
+- https://www.youtube.com/watch?v=VIDEO_ID
+- https://youtu.be/VIDEO_ID
+- https://www.youtube.com/shorts/VIDEO_ID
+- https://www.youtube.com/embed/VIDEO_ID
+- https://www.youtube.com/live/VIDEO_ID
+- https://music.youtube.com/watch?v=VIDEO_ID
+- https://www.youtube.com/playlist?list=PLAYLIST_ID
+- https://www.youtube.com/watch?v=VIDEO_ID&list=PLAYLIST_ID
+- Mix / radio links with list=RD...
+- Channel links such as https://www.youtube.com/@channel/videos
 
 Useful endpoints
-- /downloads — listing page
-- /file/<path:filename> — download single file
-- /download-playlist/<folder_name> — download playlist ZIP
+- /downloads
+- /active-downloads
+- /jobs/<job_id>
+- /file/<path:filename>
+- /download-playlist/<folder_name>
+- /health
 
 Troubleshooting
-- Ensure ffmpeg is installed and in PATH.
-- If progress bar errors: check server logs; /start should always return JSON.
-- DB errors about missing columns: run migration above.
+- Install ffmpeg and keep it on PATH.
+- Install Deno or Node.js 22+ so yt-dlp can solve YouTube JavaScript challenges.
+- If YouTube returns HTTP 403, update yt-dlp: pip install -U yt-dlp
+- Age-restricted videos may need browser cookies or a cookies.txt file.
+- Live streams are skipped.
 
 License
 - No license specified — treat as private project.

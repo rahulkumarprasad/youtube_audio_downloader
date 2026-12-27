@@ -1,44 +1,92 @@
+import logging
 import os
+import re
+import shutil
 import threading
-import concurrent.futures
-from yt_dlp import YoutubeDL
-from config import DOWNLOAD_PATH, AUDIO_FORMAT, QUALITY
-MAX_CONCURRENT_DOWNLOADS = 4
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from yt_dlp import YoutubeDL
+
+from config import AUDIO_FORMAT, DOWNLOAD_PATH, MAX_CONCURRENT_DOWNLOADS, QUALITY
+from paths import ensure_download_dir
+from youtube_urls import VIDEO_ID_RE
+
+logger = logging.getLogger(__name__)
+
+LIVE_STATUSES = {"is_live", "is_upcoming", "post_live"}
+AUDIO_EXTENSIONS = (".mp3", ".m4a", ".webm", ".opus", ".mp4", ".aac", ".wav")
+JS_RUNTIME_ORDER = ("deno", "node", "bun", "quickjs")
+
+
+class YoutubeDLLogger:
+    def __init__(self):
+        self.errors = []
+        self.warnings = []
+
+    def debug(self, message):
+        if message.startswith("[debug] "):
+            logger.debug(message)
+
+    def info(self, message):
+        logger.info(message)
+
+    def warning(self, message):
+        self.warnings.append(message)
+        logger.warning(message)
+
+    def error(self, message):
+        self.errors.append(message)
+        logger.error(message)
+
+
+def detect_js_runtimes():
+    runtimes = {}
+    for name in JS_RUNTIME_ORDER:
+        path = shutil.which(name)
+        if path:
+            runtimes[name] = {"path": path}
+    return runtimes
 
 
 class AudioDownloader:
-    def __init__(self, progress_callback=None, playlists=False, max_songs = 100, use_cookies=True, browser="chrome", cookie_file=None):
+    def __init__(
+        self,
+        progress_callback=None,
+        playlists=False,
+        max_songs=100,
+        use_cookies=False,
+        browser="chrome",
+        cookie_file=None,
+    ):
         self.progress_callback = progress_callback
         self.playlists = playlists
-        self.max_songs = max_songs
+        self.max_songs = max(1, int(max_songs or 100))
         self.use_cookies = use_cookies
         self.browser = browser.lower() if browser else "chrome"
         self.cookie_file = cookie_file
         self._lock = threading.Lock()
         self._zip_lock = threading.Lock()
-        os.makedirs(DOWNLOAD_PATH, exist_ok=True)
-        print(f"[AudioDownloader] Initialized with playlists={playlists}, use_cookies={use_cookies}, browser={self.browser}")
-        self.zip_files_obj=None
-        self.zip_file_path=None
+        self.zip_files_obj = None
+        self.zip_file_path = None
+        ensure_download_dir()
+        logger.info("Initialized downloader playlists=%s cookies=%s browser=%s", playlists, use_cookies, self.browser)
 
     def set_zip_file_path(self, folder_name):
         self.zip_file_path = self.get_zip_file_path(folder_name)
-        print(f"[AudioDownloader] ZIP file path set to: {self.zip_file_path}")
 
     @staticmethod
     def get_zip_file_path(folder_name):
         zip_folder = os.path.join(DOWNLOAD_PATH, "prepared_zip_files")
         os.makedirs(zip_folder, exist_ok=True)
-        zip_path = os.path.join(zip_folder, folder_name + ".zip")
-        return zip_path
+        return os.path.join(zip_folder, folder_name + ".zip")
 
     def close_zip_file(self):
         if self.zip_files_obj is not None:
             try:
                 self.zip_files_obj.close()
             except Exception:
-                pass
+                logger.exception("Failed to close ZIP file")
             finally:
                 self.zip_files_obj = None
 
@@ -46,251 +94,361 @@ class AudioDownloader:
         with self._zip_lock:
             if self.zip_files_obj is None:
                 zip_path = self.get_zip_file_path(folder_name)
-                self.zip_files_obj = zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED)
-                print(f"[AudioDownloader] Created ZIP file at: {zip_path}")
-
+                self.zip_files_obj = zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED)
+                self.zip_file_path = zip_path
             self.zip_files_obj.write(file_path, os.path.relpath(file_path, DOWNLOAD_PATH))
-            print(f"[AudioDownloader] Added to ZIP: {file_path}")
 
-    def _hook(self, d):
-        if d['status'] == 'downloading':
-            total = d.get('total_bytes') or d.get('total_bytes_estimate')
-            downloaded = d.get('downloaded_bytes', 0)
-            if total and self.progress_callback:
-                progress = int(downloaded/total*100)
-                self.progress_callback(progress)
-                print(f"[Download Progress] {progress}%")
+    def _report(self, value, message=None):
+        if self.progress_callback:
+            self.progress_callback(max(0, min(100, int(value))), message)
 
-    def download(self, url):
-        print(f"\n[AudioDownloader.download] Starting download for URL: {url}")
-        print(f"[AudioDownloader.download] Playlists mode: {self.playlists}")
+    def _hook(self, data):
+        if data.get("status") != "downloading" or self.playlists:
+            return
+        total = data.get("total_bytes") or data.get("total_bytes_estimate")
+        downloaded = data.get("downloaded_bytes", 0)
+        if total:
+            self._report(downloaded / total * 100, "Downloading audio")
 
-        info = None
-        is_playlist = False
-        playlist_name = "downloads"
+    @staticmethod
+    def _sanitize_folder_name(title, unique_id=None):
+        cleaned = re.sub(r"[^\w\-]+", "", title or "", flags=re.UNICODE).strip("-_")
+        cleaned = cleaned[:48] or "Playlist"
+        if unique_id:
+            suffix = re.sub(r"[^\w\-]+", "", unique_id)[-10:]
+            if suffix and suffix not in cleaned:
+                cleaned = f"{cleaned}_{suffix}"
+        return cleaned
 
-        # Apply the same authentication source to metadata extraction and download.
+    @staticmethod
+    def _cookie_source_failed(error_text):
+        msg = str(error_text).lower()
+        return (
+            "could not copy chrome cookie database" in msg
+            or "could not access chrome cookie database" in msg
+            or "could not copy firefox cookie database" in msg
+            or "could not access firefox cookie database" in msg
+            or "cookiesfrombrowser" in msg
+            or ("cookie database" in msg and "could not" in msg)
+        )
+
+    def _auth_opts(self):
         auth_opts = {}
-        if self.use_cookies:
-            if self.cookie_file and os.path.exists(self.cookie_file):
-                auth_opts["cookiefile"] = self.cookie_file
-                print(f"[AudioDownloader.download] Using cookie file: {self.cookie_file}")
-            elif self.browser in ("chrome", "firefox"):
-                auth_opts["cookiesfrombrowser"] = (self.browser,)
-                print(f"[AudioDownloader.download] Using browser cookies from: {self.browser}")
-            else:
-                print("[AudioDownloader.download] Cookie option selected, but no valid cookie source was provided.")
+        if not self.use_cookies:
+            return auth_opts
+        if self.cookie_file and os.path.isfile(self.cookie_file):
+            auth_opts["cookiefile"] = self.cookie_file
+        elif self.browser in ("chrome", "firefox", "edge", "brave"):
+            auth_opts["cookiesfrombrowser"] = (self.browser,)
+        return auth_opts
 
-        # First pass: get info to determine if playlist and get playlist name
-        try:
-            print("[AudioDownloader.download] Extracting info from URL...")
-            with YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 10,
-                "skip_download": True,
-                "extract_flat": "in_playlist",
-                **auth_opts,
-            }) as ydl:
-                info = ydl.extract_info(url, download=False)
-                if isinstance(info, dict):
-                    entries = info.get("entries")
-                    is_playlist = isinstance(entries, list) and len(entries) > 0
-                    if is_playlist:
-                        original_title = info.get("title", "Playlist")
-                        print(f"[AudioDownloader.download] Original playlist title: {original_title}")
-                        playlist_name = original_title[:20]
-                        playlist_name = "".join(c for c in playlist_name if c.isalnum() or c == '-').strip()
-                        if len(playlist_name) < 3:
-                            playlist_name = "Playlist"
-                        print(f"[AudioDownloader.download] Sanitized playlist name: {playlist_name}")
-                    else:
-                        print("[AudioDownloader.download] Detected SINGLE VIDEO")
-                else:
-                    print("[AudioDownloader.download] Detected SINGLE VIDEO")
-        except Exception as e:
-            print(f"[AudioDownloader.download] WARNING: Error getting playlist info - {str(e)}")
-            is_playlist = False
-            playlist_name = "downloads"
+    def _runtime_opts(self):
+        runtimes = detect_js_runtimes()
+        opts = {
+            "remote_components": ["ejs:github"],
+        }
+        if runtimes:
+            opts["js_runtimes"] = runtimes
+        else:
+            logger.warning("No JavaScript runtime found. Install Deno or Node 22+ for reliable YouTube downloads.")
+        return opts
 
-        if info is None:
-            print("[AudioDownloader.download] No metadata returned by yt-dlp; trying direct download fallback for the URL.")
-            is_playlist = False
-            playlist_name = "downloads"
-            fallback_opts = {
-                "format": "bestaudio/best",
-                "noplaylist": True,
-                "outtmpl": f"{DOWNLOAD_PATH}/%(title)s.%(ext)s",
-                "restrictfilenames": True,
-                "retries": 2,
-                "socket_timeout": 15,
-                "no_warnings": True,
-                "quiet": True,
-                "postprocessors": [{
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": AUDIO_FORMAT,
-                    "preferredquality": QUALITY,
-                }],
-                **auth_opts,
-            }
-            try:
-                with YoutubeDL(fallback_opts) as ydl_direct:
-                    direct_info = ydl_direct.extract_info(url, download=True)
-                    if isinstance(direct_info, dict):
-                        title = direct_info.get("title", "Unknown")
-                        filename = ydl_direct.prepare_filename(direct_info).rsplit(".", 1)[0] + f".{AUDIO_FORMAT}"
-                        relative_path = os.path.basename(filename)
-                        print(f"[AudioDownloader.download] Direct fallback succeeded: {title}")
-                        return playlist_name, [(title, relative_path)], []
-                    return playlist_name, [], [{"url": url, "reason": "yt-dlp returned no video metadata; check authentication/cookies and try again"}]
-            except Exception as e:
-                print(f"[AudioDownloader.download] Direct fallback failed: {str(e)}")
-                return playlist_name, [], [{"url": url, "reason": str(e)}]
-
-        playlist_path = os.path.join(DOWNLOAD_PATH, playlist_name) if is_playlist else DOWNLOAD_PATH
-        if is_playlist:
-            os.makedirs(playlist_path, exist_ok=True)
-            print(f"[AudioDownloader.download] Created folder: {playlist_path}")
-
-        ydl_opts = {
+    def _base_opts(self, auth_opts, out_dir, playlist_mode, ydl_logger=None):
+        return {
             "format": "bestaudio/best",
-            "noplaylist": not self.playlists,
-            "outtmpl": f"{playlist_path}/%(title)s.%(ext)s",
+            "noplaylist": not playlist_mode,
+            "outtmpl": os.path.join(out_dir, "%(id)s - %(title)s.%(ext)s"),
             "progress_hooks": [self._hook],
-            'restrictfilenames': True,
-            "ignoreerrors": True,
-            "retries": 2,
-            "socket_timeout": 15,
-            "no_warnings": True,
+            "restrictfilenames": True,
+            "ignoreerrors": False,
+            "retries": 5,
+            "fragment_retries": 5,
+            "extractor_retries": 3,
+            "socket_timeout": 20,
+            "no_warnings": False,
             "quiet": True,
+            "windowsfilenames": True,
+            "logger": ydl_logger,
             "postprocessors": [{
                 "key": "FFmpegExtractAudio",
                 "preferredcodec": AUDIO_FORMAT,
                 "preferredquality": QUALITY,
             }],
+            **self._runtime_opts(),
+            **auth_opts,
         }
 
-        ydl_opts.update(auth_opts)
+    def _extract_info(self, url, auth_opts, playlist_mode):
+        opts = {
+            "quiet": True,
+            "no_warnings": False,
+            "socket_timeout": 20,
+            "skip_download": True,
+            "extract_flat": "in_playlist",
+            "noplaylist": not playlist_mode,
+            **self._runtime_opts(),
+            **auth_opts,
+        }
+        with YoutubeDL(opts) as ydl:
+            return ydl.extract_info(url, download=False)
 
-        print(f"[AudioDownloader.download] YDL options configured")
+    def _extract_info_with_cookie_fallback(self, url, auth_opts, playlist_mode):
+        try:
+            return self._extract_info(url, auth_opts, playlist_mode), auth_opts
+        except Exception as exc:
+            if self.use_cookies and self._cookie_source_failed(exc):
+                logger.warning("Cookie source failed; retrying without browser cookies")
+                return self._extract_info(url, {}, playlist_mode), {}
+            raise
 
-        # helper to download a single url into out_dir
-        def _download_single(video_url, out_dir):
-            print(f"[_download_single] Starting download for: {video_url}")
-            single_opts = dict(ydl_opts)
-            single_opts.update({
-                "outtmpl": f"{out_dir}/%(title)s.%(ext)s",
-                "quiet": True,
-                "no_warnings": True,
-                "ignoreerrors": True,
-                "extract_flat": False,
-            })
-            try:
-                with YoutubeDL(single_opts) as ydl_single:
-                    print(f"[_download_single] Extracting info...")
-                    info_single = ydl_single.extract_info(video_url, download=True)
-                    if not isinstance(info_single, dict):
-                        print(f"[_download_single] ✗ Skipping video - no metadata returned")
-                        return None, None, "No metadata returned"
+    @staticmethod
+    def _is_video_id(value):
+        return bool(value and VIDEO_ID_RE.fullmatch(str(value)))
 
-                    t = info_single.get("title", "Unknown")
-                    fname = ydl_single.prepare_filename(info_single).rsplit(".", 1)[0] + f".{AUDIO_FORMAT}"
-                    if not os.path.exists(fname):
-                        print(f"[_download_single] ✗ Skipping video - file not created: {fname}")
-                        return None, None, "File was not created"
+    def _entry_video_url(self, entry):
+        video_id = entry.get("id")
+        if self._is_video_id(video_id):
+            return f"https://www.youtube.com/watch?v={video_id}", video_id
+        for key in ("webpage_url", "url", "original_url"):
+            candidate = entry.get(key)
+            if not candidate:
+                continue
+            match = re.search(r"(?:v=|youtu\.be/|shorts/|embed/|live/)([A-Za-z0-9_-]{11})", str(candidate))
+            if match:
+                video_id = match.group(1)
+                return f"https://www.youtube.com/watch?v={video_id}", video_id
+        return None, None
 
-                    print(f"[_download_single] ✓ Downloaded: {t}")
-                    self.prepare_zip_file_at_first(playlist_name, fname)
-                    return t, os.path.basename(fname), None
-            except Exception as e:
-                message = str(e)
-                print(f"[_download_single] ✗ Skipping video - {message}")
-                return None, None, message
+    def _collect_video_entries(self, info, auth_opts, depth=0):
+        collected = []
+        seen = set()
+        entries = info.get("entries") if isinstance(info, dict) else None
+        if not isinstance(entries, list):
+            return collected
 
-        # If playlist, download items in parallel
-        if is_playlist and self.playlists:
-            print("[AudioDownloader.download] Processing as PLAYLIST with parallel downloads")
-            try:
-                entries = info.get('entries') if isinstance(info, dict) else []
-                if not isinstance(entries, list):
-                    entries = []
+        for entry in entries:
+            if len(collected) >= self.max_songs:
+                break
+            if not isinstance(entry, dict):
+                continue
 
-                urls = []
-                for i, e in enumerate(entries):
-                    if not isinstance(e, dict):
-                        print(f"[AudioDownloader.download] Video {i}: Skipped (invalid entry)")
+            video_url, video_id = self._entry_video_url(entry)
+            if video_id and video_id not in seen:
+                seen.add(video_id)
+                collected.append({
+                    "url": video_url,
+                    "video_id": video_id,
+                    "title": entry.get("title") or video_id,
+                })
+                continue
+
+            nested_url = entry.get("webpage_url") or entry.get("url")
+            nested_entries = entry.get("entries")
+            if depth >= 1:
+                continue
+            nested_info = None
+            if isinstance(nested_entries, list) and nested_entries:
+                nested_info = entry
+            elif nested_url:
+                try:
+                    nested_info, _ = self._extract_info_with_cookie_fallback(nested_url, auth_opts, True)
+                except Exception as exc:
+                    logger.warning("Skipping nested entry %s: %s", nested_url, exc)
+                    continue
+            if nested_info:
+                for nested in self._collect_video_entries(nested_info, auth_opts, depth=depth + 1):
+                    if nested["video_id"] in seen:
                         continue
-                    video_id = e.get('id')
-                    u = e.get('webpage_url') or e.get('url') or (
-                        "https://www.youtube.com/watch?v=" + str(video_id) if video_id else None
-                    )
-                    if not u:
-                        print(f"[AudioDownloader.download] Video {i}: Skipped (missing URL)")
-                        continue
-                    urls.append(u)
-                    title = e.get('title') or 'Unknown'
-                    print(f"[AudioDownloader.download] Video {i}: Added to queue - {str(title)[:50]}")
-                    if self.max_songs <= len(urls):
-                        print(f"[AudioDownloader.download] Reached max_songs limit: {self.max_songs}")
+                    seen.add(nested["video_id"])
+                    collected.append(nested)
+                    if len(collected) >= self.max_songs:
                         break
+        return collected
 
-                total = len(urls)
-                if total == 0:
-                    print("[AudioDownloader.download] No valid playlist entries were found.")
-                    return playlist_name, []
+    @staticmethod
+    def _find_downloaded_file(out_dir, expected_path, video_id=None):
+        if expected_path and os.path.exists(expected_path):
+            return expected_path
 
-                print(f"[AudioDownloader.download] Total videos to download: {total}")
-                results = []
-                skipped = []
-                completed = 0
-                max_workers = min(MAX_CONCURRENT_DOWNLOADS, total) if total > 0 else 1
-                print(f"[AudioDownloader.download] Using {max_workers} parallel workers")
+        expected_name = os.path.basename(expected_path) if expected_path else ""
+        expected_stem = os.path.splitext(expected_name)[0] if expected_name else ""
+        candidates = []
+        try:
+            for filename in os.listdir(out_dir):
+                full_path = os.path.join(out_dir, filename)
+                if not os.path.isfile(full_path):
+                    continue
+                if not filename.lower().endswith(AUDIO_EXTENSIONS):
+                    continue
+                stem = os.path.splitext(filename)[0]
+                if video_id and filename.startswith(f"{video_id} - "):
+                    candidates.append(full_path)
+                elif expected_stem and (stem == expected_stem or stem.startswith(expected_stem) or expected_stem.startswith(stem)):
+                    candidates.append(full_path)
+        except FileNotFoundError:
+            return None
+        if not candidates:
+            return None
+        mp3s = [path for path in candidates if path.lower().endswith(".mp3")]
+        pool = mp3s or candidates
+        return max(pool, key=os.path.getmtime)
 
-                with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
-                    futures = [ex.submit(_download_single, u, playlist_path) for u in urls]
-                    for fut in concurrent.futures.as_completed(futures):
-                        try:
-                            title, fname, reason = fut.result()
-                            if title and fname:
-                                rel = os.path.join(playlist_name, fname)
-                                results.append((title, rel))
-                                print(f"[AudioDownloader.download] Added to results: {title}")
-                            elif reason:
-                                skipped.append({"url": fut.args[0] if hasattr(fut, 'args') else None, "reason": reason})
-                                print(f"[AudioDownloader.download] Skipped due to: {reason}")
-                        except Exception as e:
-                            print(f"[AudioDownloader.download] Error in future result: {str(e)}")
-                        with self._lock:
-                            completed += 1
-                            if self.progress_callback and total:
-                                progress = int(completed/total*100)
-                                self.progress_callback(progress)
-                                print(f"[AudioDownloader.download] Progress: {completed}/{total} ({progress}%)")
+    def _resolved_audio_path(self, info, ydl, out_dir):
+        video_id = info.get("id")
+        candidates = []
+        for key in ("filepath", "_filename"):
+            value = info.get(key)
+            if value:
+                candidates.append(value)
+        for item in info.get("requested_downloads") or []:
+            if isinstance(item, dict) and item.get("filepath"):
+                candidates.append(item["filepath"])
+        prepared = ydl.prepare_filename(info)
+        candidates.append(os.path.splitext(prepared)[0] + f".{AUDIO_FORMAT}")
+        candidates.append(prepared)
 
-                print(f"[AudioDownloader.download] ✓ Playlist download complete. Total files: {len(results)}")
-                self.set_zip_file_path(playlist_name)
-                self.close_zip_file()
-                return playlist_name, results, skipped
-            except Exception as e:
-                self.close_zip_file()
-                print(f"[AudioDownloader] ZIP file closed due to error at: {self.zip_file_path}")
-                print(f"[AudioDownloader.download] ERROR in playlist download: {str(e)}")
-                return playlist_name, [], []
+        for path in candidates:
+            mp3_path = os.path.splitext(path)[0] + f".{AUDIO_FORMAT}"
+            if os.path.exists(mp3_path):
+                return mp3_path
+            if os.path.exists(path) and path.lower().endswith(f".{AUDIO_FORMAT}"):
+                return path
+        return self._find_downloaded_file(out_dir, candidates[0] if candidates else None, video_id)
 
-        # Single video (or playlist mode disabled) - fallback to single download
-        else:
-            print("[AudioDownloader.download] Processing as SINGLE VIDEO")
-            try:
-                with YoutubeDL(ydl_opts) as ydl:
-                    print(f"[AudioDownloader.download] Extracting video info...")
-                    info = ydl.extract_info(url, download=True)
-                    if not isinstance(info, dict):
-                        reason = "yt-dlp returned no video metadata; YouTube may require valid cookies or may be temporarily rate-limiting requests"
-                        print(f"[AudioDownloader.download] {reason}")
-                        return playlist_name, [], [{"url": url, "reason": reason}]
-                    title = info.get("title", "Unknown")
-                    filename = ydl.prepare_filename(info).rsplit(".",1)[0] + f".{AUDIO_FORMAT}"
-                    relative_path = os.path.basename(filename)
-                    print(f"[AudioDownloader.download] ✓ Downloaded: {title}")
-                    print(f"[AudioDownloader.download] Returning: playlist_name={playlist_name}, file={relative_path}")
-                    return playlist_name, [(title, relative_path)], []
-            except Exception as e:
-                print(f"[AudioDownloader.download] ERROR downloading video: {str(e)}")
-                return playlist_name, [], [{"url": url, "reason": str(e)}]
+    @staticmethod
+    def _live_skip_reason(info):
+        live_status = (info or {}).get("live_status")
+        if info and (info.get("is_live") or live_status in LIVE_STATUSES):
+            return "Live or upcoming streams are skipped"
+        return None
+
+    def _download_single(self, video_url, out_dir, ydl_opts, playlist_name=None):
+        ydl_logger = YoutubeDLLogger()
+        single_opts = dict(ydl_opts)
+        single_opts.update({
+            "outtmpl": os.path.join(out_dir, "%(id)s - %(title)s.%(ext)s"),
+            "noplaylist": True,
+            "extract_flat": False,
+            "ignoreerrors": False,
+            "logger": ydl_logger,
+        })
+        try:
+            with YoutubeDL(single_opts) as ydl_single:
+                info_single = ydl_single.extract_info(video_url, download=False)
+                if not isinstance(info_single, dict):
+                    reason = ydl_logger.errors[-1] if ydl_logger.errors else "No metadata returned"
+                    return {"skipped": True, "url": video_url, "reason": reason}
+                skip_reason = self._live_skip_reason(info_single)
+                if skip_reason:
+                    return {"skipped": True, "url": video_url, "reason": skip_reason}
+                info_single = ydl_single.extract_info(video_url, download=True)
+                if not isinstance(info_single, dict):
+                    reason = ydl_logger.errors[-1] if ydl_logger.errors else "No metadata returned"
+                    return {"skipped": True, "url": video_url, "reason": reason}
+                actual_path = self._resolved_audio_path(info_single, ydl_single, out_dir)
+                if not actual_path:
+                    reason = ydl_logger.errors[-1] if ydl_logger.errors else "File was not created"
+                    return {"skipped": True, "url": video_url, "reason": reason}
+                title = info_single.get("title") or "Unknown"
+                video_id = info_single.get("id")
+                if playlist_name:
+                    self.prepare_zip_file_at_first(playlist_name, actual_path)
+                    filename = os.path.join(playlist_name, os.path.basename(actual_path))
+                else:
+                    filename = os.path.basename(actual_path)
+                return {
+                    "skipped": False,
+                    "title": title,
+                    "filename": filename.replace("\\", "/"),
+                    "video_id": video_id,
+                    "url": video_url,
+                }
+        except Exception as exc:
+            logger.warning("Skipping %s: %s", video_url, exc)
+            return {"skipped": True, "url": video_url, "reason": str(exc)}
+
+    def download(self, url, mode="single"):
+        playlist_mode = mode == "playlist"
+        self.playlists = playlist_mode
+        auth_opts = self._auth_opts()
+        folder_name = None
+        self._report(2, "Reading YouTube metadata")
+
+        try:
+            info, auth_opts = self._extract_info_with_cookie_fallback(url, auth_opts, playlist_mode)
+        except Exception as exc:
+            return None, [], [{"url": url, "reason": str(exc)}]
+
+        if not isinstance(info, dict):
+            return None, [], [{"url": url, "reason": "YouTube returned no metadata. Try cookies or update yt-dlp."}]
+
+        if playlist_mode:
+            return self._download_playlist(url, info, auth_opts)
+
+        skip_reason = self._live_skip_reason(info)
+        if skip_reason:
+            return None, [], [{"url": url, "reason": skip_reason}]
+
+        out_dir = DOWNLOAD_PATH
+        ydl_opts = self._base_opts(auth_opts, out_dir, playlist_mode=False)
+        result = self._download_single(url, out_dir, ydl_opts)
+        if not result or result.get("skipped"):
+            reason = (result or {}).get("reason") or "Download failed"
+            return None, [], [{"url": url, "reason": reason}]
+        self._report(100, "Download complete")
+        return None, [result], []
+
+    def _download_playlist(self, url, info, auth_opts):
+        unique_id = info.get("id") or info.get("playlist_id")
+        folder_name = self._sanitize_folder_name(info.get("title") or "Playlist", unique_id)
+        playlist_path = os.path.join(DOWNLOAD_PATH, folder_name)
+        os.makedirs(playlist_path, exist_ok=True)
+
+        entries = self._collect_video_entries(info, auth_opts)
+        if not entries and self._is_video_id(info.get("id")):
+            entries = [{
+                "url": f"https://www.youtube.com/watch?v={info['id']}",
+                "video_id": info["id"],
+                "title": info.get("title") or info["id"],
+            }]
+        if not entries:
+            return folder_name, [], [{"url": url, "reason": "No downloadable videos were found in that playlist or channel."}]
+
+        ydl_opts = self._base_opts(auth_opts, playlist_path, playlist_mode=False)
+        results = []
+        skipped = []
+        completed = 0
+        total = len(entries)
+        workers = min(MAX_CONCURRENT_DOWNLOADS, total)
+        self._report(5, f"Downloading 0/{total}")
+
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = {
+                    executor.submit(self._download_single, entry["url"], playlist_path, ydl_opts, folder_name): entry
+                    for entry in entries
+                }
+                for future in as_completed(futures):
+                    entry = futures[future]
+                    try:
+                        result = future.result()
+                    except Exception as exc:
+                        result = {"skipped": True, "url": entry["url"], "reason": str(exc)}
+                    if result and not result.get("skipped"):
+                        results.append(result)
+                    else:
+                        skipped.append({
+                            "url": (result or {}).get("url") or entry["url"],
+                            "reason": (result or {}).get("reason") or "Unknown error",
+                        })
+                    with self._lock:
+                        completed += 1
+                        self._report(completed / total * 100, f"Downloading {completed}/{total}")
+        finally:
+            self.set_zip_file_path(folder_name)
+            self.close_zip_file()
+
+        if not results:
+            return folder_name, [], skipped or [{"url": url, "reason": "Every playlist item failed to download."}]
+        self._report(100, "Playlist download complete")
+        return folder_name, results, skipped

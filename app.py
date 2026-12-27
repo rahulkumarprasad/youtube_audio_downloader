@@ -1,217 +1,361 @@
+import logging
 import os
+import shutil
 import socket
 import zipfile
-import io
-import threading
 from datetime import datetime
-from flask import Flask, render_template, request, jsonify, send_from_directory, send_file
+
+from flask import Flask, jsonify, render_template, request, send_file
+
+from config import DOWNLOAD_PATH, HOST, MAX_SONGS_DEFAULT, MAX_SONGS_LIMIT, PORT
+from database import (
+    delete_downloads_by_key,
+    folder_exists_in_db,
+    get_downloads_by_key,
+    get_zip_for_folder,
+    init_db,
+    insert_downloads,
+    is_duplicate,
+    list_downloads,
+    update_zip_for_folder,
+)
 from downloader.audio_downloader import AudioDownloader
-from database import init_db, get_db, is_duplicate
-from config import DOWNLOAD_PATH
+from jobs import JobManager
+from paths import ensure_download_dir, is_within_downloads, safe_join
+from youtube_urls import InvalidYoutubeUrl, parse_youtube_url, resolve_download_target
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
-progress = {"value":0}
-active_downloads = {}
-active_downloads_lock = threading.Lock()
-
-# Ensure database is initialized at startup
+jobs = JobManager()
+ensure_download_dir()
 init_db()
 
+
 def get_local_ip():
-    """Get the local IP address of the machine"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except:
+        sock.connect(("8.8.8.8", 80))
+        return sock.getsockname()[0]
+    except OSError:
         return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+def json_error(message, status=400, **extra):
+    payload = {"status": "error", "message": message}
+    payload.update(extra)
+    return jsonify(payload), status
+
+
+def parse_max_songs(raw_value):
+    try:
+        value = int(raw_value) if raw_value not in (None, "") else MAX_SONGS_DEFAULT
+    except (TypeError, ValueError):
+        raise ValueError("Maximum songs must be a number.")
+    if value < 1 or value > MAX_SONGS_LIMIT:
+        raise ValueError(f"Maximum songs must be between 1 and {MAX_SONGS_LIMIT}.")
+    return value
+
+
+def validate_cookie_file(cookie_file):
+    if not cookie_file:
+        return None
+    path = os.path.abspath(cookie_file)
+    if not os.path.isfile(path):
+        raise ValueError("Cookie file was not found.")
+    return path
+
+
+def remove_download_artifacts(canonical_key):
+    rows = get_downloads_by_key(canonical_key)
+    folders = set()
+    zip_files = set()
+    for row in rows:
+        filename = row.get("filename")
+        folder = row.get("folder")
+        zip_file = row.get("zip_file")
+        if filename:
+            full_path = safe_join(*filename.replace("\\", "/").split("/"))
+            if full_path and full_path.is_file():
+                full_path.unlink()
+        if folder:
+            folders.add(folder)
+        if zip_file:
+            zip_files.add(zip_file)
+    for folder in folders:
+        folder_path = safe_join(folder)
+        if folder_path and folder_path.is_dir():
+            shutil.rmtree(folder_path, ignore_errors=True)
+        zip_path = AudioDownloader.get_zip_file_path(folder)
+        if os.path.isfile(zip_path):
+            os.remove(zip_path)
+    for zip_file in zip_files:
+        if zip_file and os.path.isfile(zip_file) and is_within_downloads(zip_file):
+            os.remove(zip_file)
+    delete_downloads_by_key(canonical_key)
+
+
+def run_download_job(job_id, target, options):
+    def progress_callback(value, message=None):
+        fields = {"progress": value}
+        if message:
+            fields["message"] = message
+        jobs.update(job_id, **fields)
+
+    downloader = AudioDownloader(
+        progress_callback=progress_callback,
+        playlists=target["mode"] == "playlist",
+        max_songs=options["max_songs"],
+        use_cookies=options["use_cookies"],
+        browser=options["browser"],
+        cookie_file=options["cookie_file"],
+    )
+    folder_name, results, skipped = downloader.download(target["url"], mode=target["mode"])
+    if not results:
+        reason = skipped[0]["reason"] if skipped else "Download failed."
+        jobs.update(
+            job_id,
+            status="failed",
+            progress=100,
+            message=reason,
+            error=reason,
+            skipped=skipped,
+            finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        return
+
+    created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    records = []
+    for item in results:
+        records.append({
+            "title": item["title"],
+            "filename": item["filename"],
+            "url": target["canonical_url"],
+            "canonical_key": target["duplicate_key"],
+            "video_id": item.get("video_id"),
+            "folder": folder_name,
+            "zip_file": downloader.zip_file_path,
+            "created_at": created_at,
+        })
+    insert_downloads(records)
+    jobs.update(
+        job_id,
+        status="completed",
+        progress=100,
+        message="Download complete",
+        playlist=folder_name,
+        skipped=skipped,
+        finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    )
+
 
 @app.route("/")
 def index():
     return render_template("index.html")
 
+
+@app.route("/inspect")
+def inspect_url():
+    raw_url = request.args.get("url", "")
+    try:
+        parsed = parse_youtube_url(raw_url)
+        suggested = parsed.is_playlist_only or parsed.is_channel or bool(parsed.playlist_id)
+        return jsonify({
+            "status": "ok",
+            "kind": parsed.kind,
+            "canonical_url": parsed.canonical_url,
+            "video_id": parsed.video_id,
+            "playlist_id": parsed.playlist_id,
+            "suggest_playlist": suggested,
+            "playlist_only": parsed.is_playlist_only,
+            "channel": parsed.is_channel,
+            "mix": parsed.is_mix,
+        })
+    except InvalidYoutubeUrl as exc:
+        return json_error(str(exc), 400)
+
+
 @app.route("/start", methods=["POST"])
 def start():
-    url = request.form.get("url")
+    raw_url = (request.form.get("url") or "").strip()
     playlists = request.form.get("playlists") == "on"
-    max_songs = request.form.get("max_songs")
-    use_cookies = request.form.get("use_cookies") == "on"
-    browser = request.form.get("browser") or "chrome"
-    cookie_file = request.form.get("cookie_file") or None
     override = request.form.get("override") in ("true", "1", "on", "yes")
-    print("Received download request:", url, "Playlists:", playlists, "Max songs:", max_songs, "Use cookies:", use_cookies, "Browser:", browser, "Override:", override)
-    # Check for duplicates
-    if is_duplicate(url) and not override:
-        return jsonify({"status":"duplicate", "message":"This URL has already been downloaded. Choose override to download again."}), 400
-
-    if is_duplicate(url) and override:
-        con = get_db()
-        cur = con.cursor()
-        cur.execute("SELECT filename, folder FROM downloads WHERE url=?", (url,))
-        existing_rows = cur.fetchall()
-        for filename, folder in existing_rows:
-            try:
-                if filename:
-                    full_path = os.path.abspath(os.path.join(DOWNLOAD_PATH, filename))
-                    if full_path.startswith(os.path.abspath(DOWNLOAD_PATH)) and os.path.exists(full_path):
-                        os.remove(full_path)
-            except Exception:
-                pass
-        cur.execute("DELETE FROM downloads WHERE url=?", (url,))
-        con.commit()
-        con.close()
-
-    def cb(p):
-        progress["value"] = p
-        with active_downloads_lock:
-            if url in active_downloads:
-                active_downloads[url]["progress"] = p
-
-    with active_downloads_lock:
-        active_downloads[url] = {
-            "url": url,
-            "playlists": playlists,
-            "max_songs": int(max_songs) if max_songs else 100,
-            "status": "running",
-            "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "progress": 0,
-        }
+    use_cookies = request.form.get("use_cookies") == "on"
+    browser = (request.form.get("browser") or "chrome").lower()
 
     try:
-        d = AudioDownloader(
-            progress_callback=cb,
-            playlists=playlists,
-            max_songs=int(max_songs) if max_songs else 100,
-            use_cookies=use_cookies,
-            browser=browser,
-            cookie_file=cookie_file,
-        )
-        print("Downloading...", playlists, url)
-        playlist_name, results, skipped = d.download(url)
+        max_songs = parse_max_songs(request.form.get("max_songs"))
+        cookie_file = validate_cookie_file(request.form.get("cookie_file") or None)
+        parsed = parse_youtube_url(raw_url)
+        target = resolve_download_target(parsed, playlists=playlists)
+    except (InvalidYoutubeUrl, ValueError) as exc:
+        return json_error(str(exc), 400)
 
-        con = get_db()
-        cur = con.cursor()
-        for title, filename in results:
-            # Use INSERT OR IGNORE to avoid UNIQUE constraint errors when the same
-            # playlist URL is associated with multiple files.
-            cur.execute("INSERT OR IGNORE INTO downloads(title,filename,url,folder, zip_file) VALUES(?,?,?,?,?)",(title,filename,url,playlist_name, d.zip_file_path))
-        con.commit()
-        con.close()
+    target["canonical_url"] = parsed.canonical_url
+    active = jobs.find_active_by_key(target["duplicate_key"])
+    if active:
+        return json_error("This link is already downloading.", 409, job_id=active["id"])
 
-        with active_downloads_lock:
-            if url in active_downloads:
-                active_downloads[url]["status"] = "completed"
-                active_downloads[url]["progress"] = 100
+    if is_duplicate(target["duplicate_key"]) and not override:
+        return jsonify({
+            "status": "duplicate",
+            "message": "This video or playlist has already been downloaded. Choose override to download again.",
+        }), 409
 
-        return jsonify({"status":"done", "playlist": playlist_name, "skipped": skipped})
-    finally:
-        with active_downloads_lock:
-            active_downloads.pop(url, None)
+    if is_duplicate(target["duplicate_key"]) and override:
+        remove_download_artifacts(target["duplicate_key"])
+
+    job_id = jobs.create_job({
+        "url": raw_url,
+        "canonical_url": parsed.canonical_url,
+        "mode": target["mode"],
+        "max_songs": max_songs,
+    })
+    jobs.update(job_id, duplicate_key=target["duplicate_key"])
+    jobs.submit(
+        job_id,
+        lambda current_job_id: run_download_job(
+            current_job_id,
+            target,
+            {
+                "max_songs": max_songs,
+                "use_cookies": use_cookies,
+                "browser": browser,
+                "cookie_file": cookie_file,
+            },
+        ),
+    )
+    return jsonify({
+        "status": "started",
+        "job_id": job_id,
+        "mode": target["mode"],
+        "auto_playlist": target.get("auto_playlist", False),
+        "canonical_url": parsed.canonical_url,
+    }), 202
+
+
+@app.route("/jobs/<job_id>")
+def job_status(job_id):
+    job = jobs.get(job_id)
+    if not job:
+        return json_error("Download job was not found.", 404)
+    return jsonify(job)
+
+
+@app.route("/jobs")
+def list_jobs():
+    return jsonify({"jobs": jobs.list_active()})
+
 
 @app.route("/progress")
 def get_progress():
-    return jsonify(progress)
+    job_id = request.args.get("job_id")
+    if job_id:
+        job = jobs.get(job_id)
+        if not job:
+            return json_error("Download job was not found.", 404)
+        return jsonify({"value": job.get("progress", 0), "status": job.get("status")})
+    active = jobs.list_active()
+    value = active[0]["progress"] if active else 0
+    return jsonify({"value": value})
+
 
 @app.route("/downloads")
 def downloads():
-    con = get_db()
-    cur = con.cursor()
-    cur.execute("SELECT * FROM downloads")
-    rows = cur.fetchall()
-    con.close()
-    return render_template("downloads.html", rows=rows)
+    rows = list_downloads()
+    playlists = {}
+    singles = []
+    for row in rows:
+        folder = row.get("folder")
+        if folder:
+            playlists.setdefault(folder, []).append(row)
+        else:
+            singles.append(row)
+
+    # Recover files from older playlist downloads that only stored one database row.
+    if os.path.isdir(DOWNLOAD_PATH):
+        for folder in os.listdir(DOWNLOAD_PATH):
+            folder_path = safe_join(folder)
+            if not folder_path or not folder_path.is_dir() or folder == "prepared_zip_files":
+                continue
+            known = {
+                os.path.basename((item.get("filename") or "").replace("\\", "/"))
+                for item in playlists.get(folder, [])
+            }
+            for name in sorted(os.listdir(folder_path)):
+                if not name.lower().endswith(".mp3") or name in known:
+                    continue
+                playlists.setdefault(folder, []).append({
+                    "title": os.path.splitext(name)[0].replace("_", " "),
+                    "filename": f"{folder}/{name}",
+                })
+    return render_template("downloads.html", playlists=playlists, singles=singles)
+
 
 @app.route("/active-downloads")
 def active_downloads_page():
-    with active_downloads_lock:
-        rows = list(active_downloads.values())
-    return render_template("active_downloads.html", rows=rows)
+    return render_template("active_downloads.html", rows=jobs.list_active())
+
 
 @app.route("/file/<path:filename>")
 def file(filename):
-    import os.path
-    from urllib.parse import unquote
-
-    # Decode URL-encoded characters
-    filename = unquote(filename)
-
-    # Prevent directory traversal attacks
-    safe_path = os.path.normpath(filename)
-    if safe_path.startswith("..") or os.path.isabs(safe_path):
+    relative = filename.replace("\\", "/")
+    full_path = safe_join(*[part for part in relative.split("/") if part])
+    if full_path is None:
         return "Forbidden", 403
-
-    full_path = os.path.abspath(os.path.join(DOWNLOAD_PATH, safe_path))
-    
-    # Verify the path is still within DOWNLOAD_PATH
-    if not full_path.startswith(os.path.abspath(DOWNLOAD_PATH)):
-        return "Forbidden", 403
-    
-    if not os.path.exists(full_path):
+    if not full_path.is_file():
         return "Not found", 404
-
     return send_file(full_path, as_attachment=True)
+
 
 @app.route("/download-playlist/<folder_name>")
 def download_playlist(folder_name):
-    from urllib.parse import unquote
-    
-    # Decode folder name
-    folder_name = unquote(folder_name)
-    
-    # Prevent directory traversal
-    if ".." in folder_name or folder_name.startswith("/"):
+    folder_path = safe_join(folder_name)
+    if folder_path is None or folder_name in {".", ".."}:
         return "Forbidden", 403
-    
-    playlist_path = os.path.abspath(os.path.join(DOWNLOAD_PATH, folder_name))
-    
-    # Verify path is within DOWNLOAD_PATH
-    if not playlist_path.startswith(os.path.abspath(DOWNLOAD_PATH)):
-        return "Forbidden", 403
-    
-    if not os.path.isdir(playlist_path):
+    if not folder_path.is_dir():
         return "Not found", 404
-    
-    con = get_db()
-    cur = con.cursor()
-    cur.execute("SELECT zip_file FROM downloads WHERE folder=?", (folder_name,))
-    results = cur.fetchone()
-    
-    if not results:
+    if not folder_exists_in_db(folder_name):
         return "No files found for this playlist", 404
-    
-    if results[0]:
-        zip_path = results[0]
-        if os.path.exists(zip_path):
-            print(f"Serving existing ZIP file for playlist: {folder_name}")
-            return send_file(zip_path, mimetype='application/zip', as_attachment=True, download_name=f"{folder_name}.zip")
 
-    # Create ZIP in memory
-    zip_buffer = AudioDownloader.get_zip_file_path(folder_name)
-    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
-        print(f"Creating ZIP file for playlist: {folder_name}")
-        for file in os.listdir(playlist_path):
-            print(f"Adding file to ZIP: {file}")
-            file_path = os.path.join(playlist_path, file)
-            if os.path.isfile(file_path) and file.lower().endswith('.mp3'):
-                # Include folder name in the ZIP archive path
-                arcname = os.path.join(folder_name, file)
-                zip_file.write(file_path, arcname=arcname)
-    
-    con.execute("UPDATE downloads SET zip_file=? WHERE folder=?", (zip_buffer, folder_name))
-    con.commit()
-    con.close()
-    #zip_buffer.seek(0)
-    return send_file(zip_buffer, mimetype='application/zip', as_attachment=True, download_name=f"{folder_name}.zip")
+    zip_path = get_zip_for_folder(folder_name)
+    if zip_path and os.path.isfile(zip_path) and is_within_downloads(zip_path):
+        return send_file(zip_path, mimetype="application/zip", as_attachment=True, download_name=f"{folder_name}.zip")
+
+    zip_path = AudioDownloader.get_zip_file_path(folder_name)
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
+        for name in os.listdir(folder_path):
+            file_path = folder_path / name
+            if file_path.is_file() and name.lower().endswith(".mp3"):
+                zip_file.write(file_path, arcname=os.path.join(folder_name, name))
+    update_zip_for_folder(folder_name, zip_path)
+    return send_file(zip_path, mimetype="application/zip", as_attachment=True, download_name=f"{folder_name}.zip")
+
+
+@app.route("/health")
+def health():
+    from downloader.audio_downloader import detect_js_runtimes
+
+    ffmpeg_ok = shutil.which("ffmpeg") is not None
+    js_runtimes = list(detect_js_runtimes())
+    healthy = ffmpeg_ok and bool(js_runtimes)
+    return jsonify({
+        "status": "ok" if healthy else "degraded",
+        "ffmpeg": ffmpeg_ok,
+        "js_runtimes": js_runtimes,
+    })
 
 
 if __name__ == "__main__":
     init_db()
     local_ip = get_local_ip()
-    print(f"\n{'='*50}")
-    print(f"Server started successfully!")
-    print(f"Local IP: {local_ip}")
-    print(f"Access at: http://{local_ip}:5000")
-    print(f"{'='*50}\n")
-    app.run(host="0.0.0.0", debug=True)
+    logger.info("Server starting. Local IP: %s", local_ip)
+    logger.info("Open http://%s:%s", local_ip, PORT)
+    if os.environ.get("FLASK_DEBUG") == "1":
+        app.run(host="127.0.0.1", port=PORT, debug=True)
+    else:
+        from waitress import serve
+        serve(app, host=HOST, port=PORT)
