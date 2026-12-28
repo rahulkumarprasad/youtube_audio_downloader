@@ -49,6 +49,16 @@ class YoutubeUrlTests(unittest.TestCase):
         self.assertEqual(resolve_download_target(parsed, playlists=False)["mode"], "single")
         self.assertEqual(resolve_download_target(parsed, playlists=True)["mode"], "playlist")
 
+    def test_rdmm_my_mix_url_keeps_playlist_id(self):
+        parsed = parse_youtube_url("https://www.youtube.com/watch?v=dTu5dTEzVM4&list=RDMM&index=1")
+        self.assertEqual(parsed.playlist_id, "RDMM")
+        self.assertTrue(parsed.is_mix)
+        self.assertEqual(parsed.canonical_url, "https://www.youtube.com/watch?v=dTu5dTEzVM4&list=RDMM")
+        target = resolve_download_target(parsed, playlists=True)
+        self.assertEqual(target["mode"], "playlist")
+        self.assertEqual(target["url"], "https://www.youtube.com/watch?v=dTu5dTEzVM4&list=RDMM")
+        self.assertEqual(target["duplicate_key"], "playlist:RDMM:dTu5dTEzVM4")
+
     def test_channel_requires_playlist_mode(self):
         parsed = parse_youtube_url("https://www.youtube.com/@YouTube")
         self.assertTrue(parsed.is_channel)

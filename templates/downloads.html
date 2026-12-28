@@ -22,11 +22,14 @@
 
 {% if playlists %}
 <h3>Playlists</h3>
-{% for playlist_name, videos in playlists.items() %}
+{% for playlist in playlists %}
 <div class="playlist">
-    <h3>{{ playlist_name }} <a href="/download-playlist/{{ playlist_name }}" title="Download all as ZIP">ZIP</a></h3>
+    <h3>{{ playlist.name }} <a href="/download-playlist/{{ playlist.name }}" title="Download all as ZIP">ZIP</a></h3>
+    {% if playlist.downloaded_at %}
+    <p>Downloaded: {{ playlist.downloaded_at }}</p>
+    {% endif %}
     <ul>
-    {% for video in videos %}
+    {% for video in playlist.videos %}
         <li>{{ video.title }} - <a href="/file/{{ video.filename.replace('\\', '/') }}">Download</a></li>
     {% endfor %}
     </ul>
@@ -39,7 +42,12 @@
     <h3>Individual Downloads</h3>
     <ul>
     {% for video in singles %}
-        <li>{{ video.title }} - <a href="/file/{{ video.filename.replace('\\', '/') }}">Download</a></li>
+        <li>
+            {{ video.title }} - <a href="/file/{{ video.filename.replace('\\', '/') }}">Download</a>
+            {% if video.downloaded_at %}
+            <span> ({{ video.downloaded_at }})</span>
+            {% endif %}
+        </li>
     {% endfor %}
     </ul>
 </div>

@@ -5,8 +5,9 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 
 
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
-PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,}$")
+PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{2,}$")
 CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
+GENERIC_PLAYLIST_IDS = {"RD", "RDMM", "WL", "LL", "LM", "FL"}
 
 YOUTUBE_HOSTS = {
     "youtube.com",
@@ -45,6 +46,8 @@ class YoutubeUrl:
     @property
     def duplicate_key_playlist(self) -> str:
         if self.playlist_id:
+            if self.playlist_id in GENERIC_PLAYLIST_IDS and self.video_id:
+                return f"playlist:{self.playlist_id}:{self.video_id}"
             return f"playlist:{self.playlist_id}"
         if self.channel_id:
             return f"channel:{self.channel_id}"
@@ -149,7 +152,7 @@ def parse_youtube_url(raw: str) -> YoutubeUrl:
     if kind == "unknown" and playlist_id:
         kind = "playlist"
 
-    is_mix = bool(playlist_id and playlist_id.startswith(("RD", "RDMM", "UL")))
+    is_mix = bool(playlist_id and (playlist_id in GENERIC_PLAYLIST_IDS or playlist_id.startswith(("RD", "UL"))))
     is_channel = kind == "channel"
     is_playlist_only = bool(playlist_id and not video_id and kind in {"playlist", "unknown"})
 

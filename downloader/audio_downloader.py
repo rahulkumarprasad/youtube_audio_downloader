@@ -10,7 +10,7 @@ from yt_dlp import YoutubeDL
 
 from config import AUDIO_FORMAT, DOWNLOAD_PATH, MAX_CONCURRENT_DOWNLOADS, QUALITY
 from paths import ensure_download_dir
-from youtube_urls import VIDEO_ID_RE
+from youtube_urls import VIDEO_ID_RE, parse_youtube_url
 
 logger = logging.getLogger(__name__)
 
@@ -377,12 +377,17 @@ class AudioDownloader:
         try:
             info, auth_opts = self._extract_info_with_cookie_fallback(url, auth_opts, playlist_mode)
         except Exception as exc:
+            if playlist_mode:
+                fallback = self._expand_unviewable_mix(url, {}, auth_opts)
+                if self._has_playlist_entries(fallback):
+                    return self._download_playlist(url, fallback, auth_opts)
             return None, [], [{"url": url, "reason": str(exc)}]
 
         if not isinstance(info, dict):
             return None, [], [{"url": url, "reason": "YouTube returned no metadata. Try cookies or update yt-dlp."}]
 
         if playlist_mode:
+            info = self._expand_unviewable_mix(url, info, auth_opts)
             return self._download_playlist(url, info, auth_opts)
 
         skip_reason = self._live_skip_reason(info)
@@ -397,6 +402,42 @@ class AudioDownloader:
             return None, [], [{"url": url, "reason": reason}]
         self._report(100, "Download complete")
         return None, [result], []
+
+    @staticmethod
+    def _has_playlist_entries(info):
+        entries = info.get("entries") if isinstance(info, dict) else None
+        return isinstance(entries, list) and len(entries) > 0
+
+    def _expand_unviewable_mix(self, url, info, auth_opts):
+        if self._has_playlist_entries(info):
+            return info
+        try:
+            parsed = parse_youtube_url(url)
+        except Exception:
+            return info
+
+        video_id = parsed.video_id
+        if not video_id and self._is_video_id(info.get("id")):
+            video_id = info.get("id")
+        playlist_id = parsed.playlist_id or ""
+        needs_radio_fallback = bool(
+            video_id and (
+                playlist_id in {"RD", "RDMM"}
+                or playlist_id.startswith("RDMM")
+            )
+        )
+        if not needs_radio_fallback:
+            return info
+
+        mix_url = f"https://www.youtube.com/watch?v={video_id}&list=RD{video_id}"
+        logger.info("Mix %s was not extractable; falling back to %s", playlist_id or "RDMM", mix_url)
+        self._report(4, "My Mix needs a signed-in session. Downloading the public radio mix for this video.")
+        try:
+            expanded, _ = self._extract_info_with_cookie_fallback(mix_url, auth_opts, True)
+        except Exception as exc:
+            logger.warning("Radio mix fallback failed: %s", exc)
+            return info
+        return expanded if isinstance(expanded, dict) else info
 
     def _download_playlist(self, url, info, auth_opts):
         unique_id = info.get("id") or info.get("playlist_id")

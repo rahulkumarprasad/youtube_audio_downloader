@@ -84,9 +84,15 @@ async function inspectUrl() {
                 ? "Channel link detected. Playlist mode is required and has been enabled."
                 : "Playlist link detected. The full playlist will be downloaded.";
         } else if (result.mix) {
-            urlHint.textContent = playlistCheckbox.checked
-                ? "Mix detected. The Mix will be downloaded."
-                : "Mix detected. Only this video will be downloaded unless playlist mode is enabled.";
+            if (result.playlist_id === "RDMM") {
+                urlHint.textContent = playlistCheckbox.checked
+                    ? "My Mix detected. If YouTube hides the personal mix, the public radio mix for this video will be downloaded."
+                    : "My Mix detected. Only this video will be downloaded unless playlist mode is enabled.";
+            } else {
+                urlHint.textContent = playlistCheckbox.checked
+                    ? "Mix detected. The Mix will be downloaded."
+                    : "Mix detected. Only this video will be downloaded unless playlist mode is enabled.";
+            }
         } else if (result.playlist_id) {
             urlHint.textContent = playlistCheckbox.checked
                 ? "This video is part of a playlist. The playlist will be downloaded."

@@ -4,6 +4,7 @@ import shutil
 import socket
 import zipfile
 from datetime import datetime
+from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request, send_file
 
@@ -67,6 +68,57 @@ def validate_cookie_file(cookie_file):
     if not os.path.isfile(path):
         raise ValueError("Cookie file was not found.")
     return path
+
+
+def parse_created_at(value):
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def path_mtime(path):
+    try:
+        return datetime.fromtimestamp(Path(path).stat().st_mtime)
+    except OSError:
+        return None
+
+
+def item_download_time(item):
+    filename = item.get("filename")
+    if filename:
+        full_path = safe_join(*[part for part in filename.replace("\\", "/").split("/") if part])
+        mtime = path_mtime(full_path) if full_path else None
+        if mtime:
+            return mtime
+    return parse_created_at(item.get("created_at")) or datetime.min
+
+
+def folder_download_time(folder_name, videos):
+    times = []
+    folder_path = safe_join(folder_name)
+    if folder_path and folder_path.is_dir():
+        folder_mtime = path_mtime(folder_path)
+        if folder_mtime:
+            times.append(folder_mtime)
+        for child in folder_path.iterdir():
+            if child.is_file():
+                child_mtime = path_mtime(child)
+                if child_mtime:
+                    times.append(child_mtime)
+    if times:
+        return max(times)
+    created_times = [parse_created_at(video.get("created_at")) for video in videos]
+    created_times = [value for value in created_times if value]
+    return max(created_times) if created_times else datetime.min
+
+
+def format_download_time(value):
+    if not value or value == datetime.min:
+        return ""
+    return value.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def remove_download_artifacts(canonical_key):
@@ -292,7 +344,23 @@ def downloads():
                     "title": os.path.splitext(name)[0].replace("_", " "),
                     "filename": f"{folder}/{name}",
                 })
-    return render_template("downloads.html", playlists=playlists, singles=singles)
+
+    playlist_items = []
+    for folder_name, videos in playlists.items():
+        downloaded_at = folder_download_time(folder_name, videos)
+        playlist_items.append({
+            "name": folder_name,
+            "videos": sorted(videos, key=item_download_time, reverse=True),
+            "downloaded_at": format_download_time(downloaded_at),
+            "sort_time": downloaded_at,
+        })
+    playlist_items.sort(key=lambda item: item["sort_time"], reverse=True)
+
+    singles = sorted(singles, key=item_download_time, reverse=True)
+    for single in singles:
+        single["downloaded_at"] = format_download_time(item_download_time(single))
+
+    return render_template("downloads.html", playlists=playlist_items, singles=singles)
 
 
 @app.route("/active-downloads")
