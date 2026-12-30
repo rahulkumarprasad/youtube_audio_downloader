@@ -18,6 +18,7 @@ class LocalLibraryTests(unittest.TestCase):
         self.path_patch = patch.object(paths, "DOWNLOAD_PATH", self.download_dir)
         self.db_patch.start()
         self.path_patch.start()
+        local_library.clear_local_song_cache()
         database.init_db()
 
         self.filename = "Mix-Kabira/jHNNMj5bNQw - Kabira_Full_Song.mp3"
@@ -37,6 +38,7 @@ class LocalLibraryTests(unittest.TestCase):
         }])
 
     def tearDown(self):
+        local_library.clear_local_song_cache()
         self.path_patch.stop()
         self.db_patch.stop()
         self.tempdir.cleanup()

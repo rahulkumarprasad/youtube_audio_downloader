@@ -10,19 +10,23 @@ from flask import Flask, Response, jsonify, render_template, request, send_file
 
 from config import DOWNLOAD_PATH, HOST, MAX_SONGS_DEFAULT, MAX_SONGS_LIMIT, PORT
 from database import (
+    delete_download_by_filename,
+    delete_downloads_by_folder,
     delete_downloads_by_key,
     folder_exists_in_db,
+    get_download_by_filename,
     get_downloads_by_key,
     get_zip_for_folder,
     init_db,
     insert_downloads,
     is_duplicate,
     list_downloads,
+    list_downloads_by_folder,
     update_zip_for_folder,
 )
 from downloader.audio_downloader import AudioDownloader
-from jobs import JobManager
-from local_library import find_local_song, search_local_songs
+from jobs import DownloadCancelled, JobManager
+from local_library import clear_local_song_cache, count_local_songs, find_local_song, search_local_songs
 from paths import ensure_download_dir, is_within_downloads, safe_join
 from youtube_play import PlaybackError, open_audio_stream, resolve_audio_stream
 from youtube_search import search_youtube
@@ -31,12 +35,15 @@ from youtube_urls import InvalidYoutubeUrl, parse_youtube_url, resolve_download_
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
+PAGE_SIZE_DEFAULT = 24
+PAGE_SIZE_LIMIT = 60
+
 app = Flask(__name__)
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.jinja_env.auto_reload = True
-jobs = JobManager()
 ensure_download_dir()
 init_db()
+jobs = JobManager()
 
 
 def get_local_ip():
@@ -155,6 +162,168 @@ def remove_download_artifacts(canonical_key):
     delete_downloads_by_key(canonical_key)
 
 
+def parse_page_args():
+    try:
+        page = int(request.args.get("page", 1))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = int(request.args.get("page_size", PAGE_SIZE_DEFAULT))
+    except (TypeError, ValueError):
+        page_size = PAGE_SIZE_DEFAULT
+    page = max(1, page)
+    page_size = max(1, min(page_size, PAGE_SIZE_LIMIT))
+    return page, page_size
+
+
+def paginate(items, page, page_size):
+    total = len(items)
+    pages = max(1, (total + page_size - 1) // page_size) if total else 1
+    page = min(page, pages)
+    start = (page - 1) * page_size
+    return items[start:start + page_size], {
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "pages": pages,
+    }
+
+
+def collect_library():
+    rows = list_downloads()
+    playlists = {}
+    singles = []
+    for row in rows:
+        folder = row.get("folder")
+        if folder:
+            playlists.setdefault(folder, []).append(row)
+        else:
+            singles.append(row)
+
+    if os.path.isdir(DOWNLOAD_PATH):
+        for folder in os.listdir(DOWNLOAD_PATH):
+            folder_path = safe_join(folder)
+            if not folder_path or not folder_path.is_dir() or folder == "prepared_zip_files":
+                continue
+            known = {
+                os.path.basename((item.get("filename") or "").replace("\\", "/"))
+                for item in playlists.get(folder, [])
+            }
+            for name in sorted(os.listdir(folder_path)):
+                if not name.lower().endswith(".mp3") or name in known:
+                    continue
+                playlists.setdefault(folder, []).append({
+                    "title": os.path.splitext(name)[0].replace("_", " "),
+                    "filename": f"{folder}/{name}",
+                })
+
+    playlist_items = []
+    for folder_name, videos in playlists.items():
+        downloaded_at = folder_download_time(folder_name, videos)
+        ordered = sorted(videos, key=item_download_time, reverse=True)
+        playlist_items.append({
+            "name": folder_name,
+            "count": len(ordered),
+            "videos": ordered,
+            "downloaded_at": format_download_time(downloaded_at),
+            "sort_time": downloaded_at,
+        })
+    playlist_items.sort(key=lambda item: item["sort_time"], reverse=True)
+
+    singles = sorted(singles, key=item_download_time, reverse=True)
+    for single in singles:
+        single["downloaded_at"] = format_download_time(item_download_time(single))
+        single["filename"] = (single.get("filename") or "").replace("\\", "/")
+    return playlist_items, singles
+
+
+def song_payload(item, folder_name=None):
+    filename = (item.get("filename") or "").replace("\\", "/")
+    return {
+        "title": item.get("title") or filename,
+        "filename": filename,
+        "folder": folder_name or item.get("folder"),
+        "video_id": item.get("video_id") or "",
+        "downloaded_at": item.get("downloaded_at") or format_download_time(item_download_time(item)),
+        "stream_url": f"/file/{filename}",
+    }
+
+
+def invalidate_folder_zip(folder_name):
+    zip_path = get_zip_for_folder(folder_name)
+    if zip_path and os.path.isfile(zip_path) and is_within_downloads(zip_path):
+        os.remove(zip_path)
+    prepared = AudioDownloader.get_zip_file_path(folder_name)
+    if os.path.isfile(prepared):
+        os.remove(prepared)
+    update_zip_for_folder(folder_name, None)
+
+
+def delete_song_file(filename):
+    relative = str(filename or "").replace("\\", "/").strip("/")
+    if not relative or ".." in relative.split("/"):
+        raise ValueError("Invalid song path.")
+    full_path = safe_join(*[part for part in relative.split("/") if part])
+    if full_path is None:
+        raise ValueError("Invalid song path.")
+    row = get_download_by_filename(relative)
+    folder = (row or {}).get("folder")
+    if not folder and "/" in relative:
+        folder = relative.split("/", 1)[0]
+    if full_path.is_file():
+        full_path.unlink()
+    delete_download_by_filename(relative)
+    clear_local_song_cache()
+    if folder:
+        folder_path = safe_join(folder)
+        remaining = []
+        if folder_path and folder_path.is_dir():
+            remaining = [name for name in os.listdir(folder_path) if name.lower().endswith(".mp3")]
+        if not remaining:
+            delete_downloads_by_folder(folder)
+            if folder_path and folder_path.is_dir():
+                shutil.rmtree(folder_path, ignore_errors=True)
+            invalidate_folder_zip(folder)
+        else:
+            invalidate_folder_zip(folder)
+    return True
+
+
+def delete_playlist_folder(folder_name):
+    folder_path = safe_join(folder_name)
+    if folder_path is None or folder_name in {".", "..", "prepared_zip_files"}:
+        raise ValueError("Invalid playlist folder.")
+    rows = list_downloads_by_folder(folder_name)
+    if folder_path.is_dir():
+        shutil.rmtree(folder_path, ignore_errors=True)
+    invalidate_folder_zip(folder_name)
+    delete_downloads_by_folder(folder_name)
+    clear_local_song_cache()
+    keys = {row.get("canonical_key") for row in rows if row.get("canonical_key")}
+    for key in keys:
+        if not get_downloads_by_key(key):
+            delete_downloads_by_key(key)
+    return True
+
+
+def save_download_results(target, folder_name, results, zip_file):
+    created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    records = []
+    for item in results:
+        records.append({
+            "title": item["title"],
+            "filename": item["filename"],
+            "url": target["canonical_url"],
+            "canonical_key": target["duplicate_key"],
+            "video_id": item.get("video_id"),
+            "folder": folder_name,
+            "zip_file": zip_file,
+            "created_at": created_at,
+        })
+    insert_downloads(records)
+    clear_local_song_cache()
+
+
 def run_download_job(job_id, target, options):
     def progress_callback(value, message=None):
         fields = {"progress": value}
@@ -169,8 +338,38 @@ def run_download_job(job_id, target, options):
         use_cookies=options["use_cookies"],
         browser=options["browser"],
         cookie_file=options["cookie_file"],
+        cancel_event=jobs.get_cancel_event(job_id),
     )
-    folder_name, results, skipped = downloader.download(target["url"], mode=target["mode"])
+    try:
+        folder_name, results, skipped = downloader.download(target["url"], mode=target["mode"])
+    except DownloadCancelled as exc:
+        if exc.results:
+            save_download_results(target, exc.folder_name, exc.results, downloader.zip_file_path)
+        jobs.update(
+            job_id,
+            status="cancelled",
+            message="Download cancelled.",
+            error="Download cancelled.",
+            playlist=exc.folder_name,
+            skipped=exc.skipped,
+            finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        return
+
+    if jobs.is_cancelled(job_id):
+        if results:
+            save_download_results(target, folder_name, results, downloader.zip_file_path)
+        jobs.update(
+            job_id,
+            status="cancelled",
+            message="Download cancelled.",
+            error="Download cancelled.",
+            playlist=folder_name,
+            skipped=skipped,
+            finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        return
+
     if not results:
         reason = skipped[0]["reason"] if skipped else "Download failed."
         jobs.update(
@@ -184,20 +383,7 @@ def run_download_job(job_id, target, options):
         )
         return
 
-    created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    records = []
-    for item in results:
-        records.append({
-            "title": item["title"],
-            "filename": item["filename"],
-            "url": target["canonical_url"],
-            "canonical_key": target["duplicate_key"],
-            "video_id": item.get("video_id"),
-            "folder": folder_name,
-            "zip_file": downloader.zip_file_path,
-            "created_at": created_at,
-        })
-    insert_downloads(records)
+    save_download_results(target, folder_name, results, downloader.zip_file_path)
     jobs.update(
         job_id,
         status="completed",
@@ -246,7 +432,20 @@ def local_song():
 @app.route("/local-songs")
 def local_songs():
     query = (request.args.get("q") or "").strip()
-    return jsonify({"status": "ok", "query": query, "results": search_local_songs(query)})
+    page, page_size = parse_page_args()
+    offset = (page - 1) * page_size
+    results = search_local_songs(query, limit=page_size, offset=offset)
+    total = count_local_songs(query)
+    pages = max(1, (total + page_size - 1) // page_size) if total else 1
+    return jsonify({
+        "status": "ok",
+        "query": query,
+        "results": results,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "pages": pages,
+    })
 
 
 @app.route("/play-info/<video_id>")
@@ -360,8 +559,8 @@ def start():
         "canonical_url": parsed.canonical_url,
         "mode": target["mode"],
         "max_songs": max_songs,
+        "duplicate_key": target["duplicate_key"],
     })
-    jobs.update(job_id, duplicate_key=target["duplicate_key"])
     jobs.submit(
         job_id,
         lambda current_job_id: run_download_job(
@@ -394,7 +593,17 @@ def job_status(job_id):
 
 @app.route("/jobs")
 def list_jobs():
+    if request.args.get("recent") == "1":
+        return jsonify({"jobs": jobs.list_recent()})
     return jsonify({"jobs": jobs.list_active()})
+
+
+@app.route("/jobs/<job_id>/cancel", methods=["POST"])
+def cancel_job(job_id):
+    job = jobs.cancel(job_id)
+    if not job:
+        return json_error("Download job was not found.", 404)
+    return jsonify(job)
 
 
 @app.route("/progress")
@@ -412,55 +621,96 @@ def get_progress():
 
 @app.route("/downloads")
 def downloads():
-    rows = list_downloads()
-    playlists = {}
-    singles = []
-    for row in rows:
-        folder = row.get("folder")
-        if folder:
-            playlists.setdefault(folder, []).append(row)
-        else:
-            singles.append(row)
-
-    # Recover files from older playlist downloads that only stored one database row.
-    if os.path.isdir(DOWNLOAD_PATH):
-        for folder in os.listdir(DOWNLOAD_PATH):
-            folder_path = safe_join(folder)
-            if not folder_path or not folder_path.is_dir() or folder == "prepared_zip_files":
-                continue
-            known = {
-                os.path.basename((item.get("filename") or "").replace("\\", "/"))
-                for item in playlists.get(folder, [])
-            }
-            for name in sorted(os.listdir(folder_path)):
-                if not name.lower().endswith(".mp3") or name in known:
-                    continue
-                playlists.setdefault(folder, []).append({
-                    "title": os.path.splitext(name)[0].replace("_", " "),
-                    "filename": f"{folder}/{name}",
-                })
-
-    playlist_items = []
-    for folder_name, videos in playlists.items():
-        downloaded_at = folder_download_time(folder_name, videos)
-        playlist_items.append({
-            "name": folder_name,
-            "videos": sorted(videos, key=item_download_time, reverse=True),
-            "downloaded_at": format_download_time(downloaded_at),
-            "sort_time": downloaded_at,
-        })
-    playlist_items.sort(key=lambda item: item["sort_time"], reverse=True)
-
-    singles = sorted(singles, key=item_download_time, reverse=True)
-    for single in singles:
-        single["downloaded_at"] = format_download_time(item_download_time(single))
-
     return render_template(
         "downloads.html",
-        playlists=playlist_items,
-        singles=singles,
         voice_help_hint="This page plays downloaded files. Keep this screen on for voice commands. After the phone locks, unlock it and listening resumes.",
     )
+
+
+@app.route("/api/library")
+def api_library():
+    query = (request.args.get("q") or "").strip()
+    page, page_size = parse_page_args()
+    if query:
+        offset = (page - 1) * page_size
+        results = search_local_songs(query, limit=page_size, offset=offset)
+        total = count_local_songs(query)
+        pages = max(1, (total + page_size - 1) // page_size) if total else 1
+        return jsonify({
+            "status": "ok",
+            "mode": "search",
+            "query": query,
+            "songs": results,
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "pages": pages,
+        })
+
+    playlists, singles = collect_library()
+    page_singles, paging = paginate(singles, page, page_size)
+    return jsonify({
+        "status": "ok",
+        "mode": "browse",
+        "playlists": [
+            {
+                "name": item["name"],
+                "count": item["count"],
+                "downloaded_at": item["downloaded_at"],
+            }
+            for item in playlists
+        ],
+        "singles": [song_payload(item) for item in page_singles],
+        "recent": search_local_songs("", limit=page_size, offset=0),
+        **paging,
+        "playlist_count": len(playlists),
+        "single_count": len(singles),
+    })
+
+
+@app.route("/api/library/playlist/<path:folder_name>")
+def api_library_playlist(folder_name):
+    playlists, _singles = collect_library()
+    playlist = next((item for item in playlists if item["name"] == folder_name), None)
+    if not playlist:
+        return json_error("Playlist was not found.", 404)
+    page, page_size = parse_page_args()
+    videos, paging = paginate(playlist["videos"], page, page_size)
+    return jsonify({
+        "status": "ok",
+        "name": playlist["name"],
+        "downloaded_at": playlist["downloaded_at"],
+        "songs": [song_payload(item, folder_name) for item in videos],
+        **paging,
+    })
+
+
+@app.route("/api/library/song", methods=["DELETE", "POST"])
+def api_delete_song():
+    payload = request.get_json(silent=True) or {}
+    filename = (payload.get("filename") or request.form.get("filename") or request.args.get("filename") or "").strip()
+    if not filename:
+        return json_error("Song filename is required.")
+    try:
+        delete_song_file(filename)
+    except ValueError as exc:
+        return json_error(str(exc), 400)
+    except Exception as exc:
+        logger.exception("Could not delete song")
+        return json_error(f"Could not delete song: {exc}", 500)
+    return jsonify({"status": "ok", "filename": filename.replace("\\", "/")})
+
+
+@app.route("/api/library/playlist/<path:folder_name>", methods=["DELETE", "POST"])
+def api_delete_playlist(folder_name):
+    try:
+        delete_playlist_folder(folder_name)
+    except ValueError as exc:
+        return json_error(str(exc), 400)
+    except Exception as exc:
+        logger.exception("Could not delete playlist")
+        return json_error(f"Could not delete playlist: {exc}", 500)
+    return jsonify({"status": "ok", "folder": folder_name})
 
 
 @app.route("/active-downloads")
@@ -520,6 +770,7 @@ def health():
 
 if __name__ == "__main__":
     init_db()
+    jobs.mark_interrupted()
     local_ip = get_local_ip()
     logger.info("Server starting. Local IP: %s", local_ip)
     logger.info("Open http://%s:%s", local_ip, PORT)

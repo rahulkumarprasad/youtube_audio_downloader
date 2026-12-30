@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import unicodedata
 from pathlib import Path
 
@@ -8,6 +9,8 @@ from paths import download_root, safe_join
 
 VIDEO_ID_RE = re.compile(r"^([A-Za-z0-9_-]{11})(?:$|[\s._-])")
 AUDIO_SUFFIXES = {".mp3", ".m4a", ".webm", ".ogg", ".opus", ".wav"}
+_SONG_CACHE = {"expires": 0, "songs": None, "root": None}
+_SONG_CACHE_TTL = 20
 
 
 def normalize_text(value):
@@ -42,7 +45,23 @@ def _song_record(title, filename, video_id=""):
     }
 
 
+def clear_local_song_cache():
+    _SONG_CACHE["expires"] = 0
+    _SONG_CACHE["songs"] = None
+    _SONG_CACHE["root"] = None
+
+
 def list_local_songs():
+    now = time.time()
+    root_key = str(download_root())
+    cached = _SONG_CACHE.get("songs")
+    if (
+        cached is not None
+        and _SONG_CACHE.get("root") == root_key
+        and _SONG_CACHE.get("expires", 0) > now
+    ):
+        return [dict(song) for song in cached]
+
     songs = []
     seen = set()
 
@@ -71,6 +90,9 @@ def list_local_songs():
                 continue
             seen.add(relative)
             songs.append(record)
+    _SONG_CACHE["songs"] = [dict(song) for song in songs]
+    _SONG_CACHE["root"] = root_key
+    _SONG_CACHE["expires"] = time.time() + _SONG_CACHE_TTL
     return songs
 
 
@@ -115,15 +137,32 @@ def find_local_song(video_id="", query=""):
     return ranked[0][2]
 
 
-def search_local_songs(query, limit=20):
+def search_local_songs(query, limit=20, offset=0):
     cleaned = str(query or "").strip()
     songs = list_local_songs()
+    try:
+        limit = max(1, int(limit))
+    except (TypeError, ValueError):
+        limit = 20
+    try:
+        offset = max(0, int(offset))
+    except (TypeError, ValueError):
+        offset = 0
     if not cleaned:
-        return songs[:limit]
+        return songs[offset:offset + limit]
     ranked = []
     for song in songs:
         score = _score_query(song, cleaned)
         if score:
             ranked.append((score, song))
     ranked.sort(key=lambda item: -item[0])
-    return [song for _, song in ranked[:limit]]
+    matched = [song for _, song in ranked]
+    return matched[offset:offset + limit]
+
+
+def count_local_songs(query=""):
+    cleaned = str(query or "").strip()
+    songs = list_local_songs()
+    if not cleaned:
+        return len(songs)
+    return sum(1 for song in songs if _score_query(song, cleaned))

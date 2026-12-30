@@ -1,6 +1,9 @@
 import unittest
 
+from unittest.mock import patch
+
 from youtube_search import (
+    clear_search_cache,
     format_duration,
     format_views,
     looks_like_song,
@@ -60,6 +63,30 @@ class YoutubeSearchTests(unittest.TestCase):
             "title": "Kabira",
             "duration": 252,
         }))
+        self.assertTrue(looks_like_song({
+            "id": "jHNNMj5bNQw",
+            "title": "Kabira Full Song",
+        }))
+        self.assertFalse(looks_like_song({
+            "id": "jHNNMj5bNQw",
+            "title": "Kabira Full Song",
+        }, require_duration=True))
+
+    @patch("youtube_search._enrich_missing_durations", side_effect=lambda entries: entries)
+    @patch("youtube_search._extract_entries")
+    def test_search_results_are_cached(self, extract_mock, _enrich_mock):
+        clear_search_cache()
+        extract_mock.return_value = [{
+            "id": "jHNNMj5bNQw",
+            "title": "Kabira Full Song",
+            "duration": 252,
+        }]
+        first = search_youtube("kabira cache test", limit=1)
+        second = search_youtube("kabira cache test", limit=1)
+        self.assertEqual(first[0]["video_id"], "jHNNMj5bNQw")
+        self.assertEqual(second[0]["video_id"], "jHNNMj5bNQw")
+        self.assertEqual(extract_mock.call_count, 1)
+        clear_search_cache()
 
 
 if __name__ == "__main__":

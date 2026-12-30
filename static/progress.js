@@ -2,9 +2,12 @@ const form = document.getElementById("form");
 const bar = document.getElementById("bar");
 const statusMessage = document.getElementById("statusMessage");
 const submitBtn = document.getElementById("submitBtn");
+const cancelDownloadBtn = document.getElementById("cancelDownloadBtn");
 const urlInput = document.getElementById("url");
 const playlistCheckbox = document.getElementById("playlists");
 const urlHint = document.getElementById("urlHint");
+let activeJobId = null;
+let pollTimer = null;
 
 function setStatus(message, isError = false) {
     statusMessage.textContent = message;
@@ -14,6 +17,17 @@ function setStatus(message, isError = false) {
 function resetForm() {
     submitBtn.disabled = false;
     submitBtn.textContent = "Download";
+    activeJobId = null;
+    if (cancelDownloadBtn) {
+        cancelDownloadBtn.classList.add("hidden");
+        cancelDownloadBtn.disabled = false;
+    }
+}
+
+function showCancelButton() {
+    if (cancelDownloadBtn) {
+        cancelDownloadBtn.classList.remove("hidden");
+    }
 }
 
 function finishDownload(job) {
@@ -29,34 +43,57 @@ function finishDownload(job) {
 }
 
 function pollJob(jobId) {
-    const timer = setInterval(async () => {
+    activeJobId = jobId;
+    showCancelButton();
+    clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
         try {
             const response = await fetch(`/jobs/${jobId}`);
             const job = await response.json();
             if (!response.ok) {
-                clearInterval(timer);
+                clearInterval(pollTimer);
                 setStatus(job.message || "Could not read download progress.", true);
                 resetForm();
                 return;
             }
             bar.value = job.progress || 0;
             if (job.message) {
-                setStatus(job.message, job.status === "failed");
+                setStatus(job.message, job.status === "failed" || job.status === "cancelled");
             }
             if (job.status === "completed") {
-                clearInterval(timer);
+                clearInterval(pollTimer);
                 finishDownload(job);
             } else if (job.status === "failed") {
-                clearInterval(timer);
+                clearInterval(pollTimer);
                 setStatus(job.error || job.message || "Download failed.", true);
+                resetForm();
+            } else if (job.status === "cancelled") {
+                clearInterval(pollTimer);
+                setStatus("Download cancelled.", true);
                 resetForm();
             }
         } catch (error) {
-            clearInterval(timer);
+            clearInterval(pollTimer);
             setStatus("Network error while checking download progress.", true);
             resetForm();
         }
     }, 500);
+}
+
+if (cancelDownloadBtn) {
+    cancelDownloadBtn.addEventListener("click", async () => {
+        if (!activeJobId) {
+            return;
+        }
+        cancelDownloadBtn.disabled = true;
+        setStatus("Cancelling download...");
+        try {
+            await fetch(`/jobs/${encodeURIComponent(activeJobId)}/cancel`, { method: "POST" });
+        } catch (error) {
+            setStatus("Could not cancel the download.", true);
+            cancelDownloadBtn.disabled = false;
+        }
+    });
 }
 
 async function startDownload(formData) {

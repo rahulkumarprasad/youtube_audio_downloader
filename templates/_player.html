@@ -5,7 +5,11 @@
         <div class="player-controls">
             <button id="prevBtn" class="secondary" type="button">Previous</button>
             <button id="nextBtn" class="secondary" type="button">Next</button>
+            <button id="shuffleBtn" class="secondary" type="button" aria-pressed="false">Shuffle</button>
+            <button id="repeatBtn" class="secondary" type="button">Repeat off</button>
             <button id="downloadCurrentBtn" class="secondary" type="button">Download this</button>
+            <label class="volume-label" for="playerVolume">Volume</label>
+            <input id="playerVolume" type="range" min="0" max="1" step="0.05" value="1">
         </div>
         <audio id="playerAudio" controls preload="auto"></audio>
     </div>

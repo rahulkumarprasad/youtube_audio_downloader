@@ -31,6 +31,7 @@ a { color: var(--accent); }
 .wrap {
     max-width: 1120px;
     margin: 0 auto;
+    min-height: calc(100vh - 40px);
 }
 
 .nav {
@@ -61,7 +62,36 @@ h1, h2, h3 { color: var(--text); }
     box-shadow: var(--shadow);
 }
 
-.search-row, .download-row, .player-controls, .actions {
+.search-sticky {
+    position: sticky;
+    top: 0;
+    z-index: 15;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 12px 16px;
+    margin: 12px 0 16px;
+    box-shadow: 0 18px 0 var(--bg);
+}
+
+.search-sticky::before {
+    content: "";
+    position: absolute;
+    left: -12px;
+    right: -12px;
+    top: -20px;
+    height: 20px;
+    background: var(--bg);
+    pointer-events: none;
+}
+
+.listening-status {
+    margin-top: 8px;
+    min-height: 22px;
+    font-weight: bold;
+}
+
+.search-row, .download-row, .player-controls, .actions, .pager, .voice-lang-label {
     display: flex;
     gap: 8px;
     align-items: center;
@@ -119,9 +149,30 @@ button:disabled {
 }
 
 #voiceToggle[aria-pressed="true"],
-#voiceOverride[aria-pressed="true"] {
+#voiceOverride[aria-pressed="true"],
+#shuffleBtn[aria-pressed="true"],
+#repeatBtn[aria-pressed="true"] {
     background: var(--good);
     color: #082016;
+}
+
+.volume-label,
+.voice-lang-label {
+    color: var(--muted);
+    font-size: 0.92em;
+}
+
+#playerVolume {
+    width: 120px;
+}
+
+.pager {
+    margin-top: 12px;
+}
+
+.deleteSong,
+.deletePlaylist {
+    background: #5a2430;
 }
 
 .command-list {
@@ -166,11 +217,12 @@ button:disabled {
     border-color: var(--accent);
     box-shadow: 0 0 0 1px var(--accent);
     background: rgba(76, 157, 255, 0.12);
-    scroll-margin-top: 24px;
+    scroll-margin-top: 160px;
     scroll-margin-bottom: 190px;
 }
 
 .track-row {
+    scroll-margin-top: 160px;
     scroll-margin-bottom: 190px;
 }
 
@@ -260,4 +312,12 @@ progress {
         grid-template-columns: 1fr;
     }
     .result img { height: 180px; }
+    .search-sticky {
+        top: 0;
+        border-radius: 0 0 14px 14px;
+        margin-left: -20px;
+        margin-right: -20px;
+        padding-left: 20px;
+        padding-right: 20px;
+    }
 }

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Downloads</title>
-    <link rel="stylesheet" href="/static/app.css?v=11">
+    <link rel="stylesheet" href="/static/app.css?v=16">
 </head>
 <body>
 <div class="wrap">
@@ -14,70 +14,29 @@
     </div>
 
     <h2>Downloads</h2>
-    <div class="panel search-box">
-        <h3>Search downloads</h3>
+    <div class="search-sticky">
         <form id="downloadSearchForm" class="search-row">
             <input type="search" id="downloadFilter" name="q" placeholder="Search downloaded songs">
             <button id="downloadSearchBtn" type="submit">Search</button>
             {% include "_voice_buttons.html" %}
         </form>
-        {% include "_voice_help.html" %}
+        <div id="voiceStatus" class="hint listening-status">Tap Voice control, allow the microphone, then say Voice control on.</div>
         <div id="downloadSearchStatus" class="hint">Search downloaded songs by title.</div>
     </div>
 
-    {% if playlists %}
-    <h3>Playlists</h3>
-    {% for playlist in playlists %}
-    <div class="playlist" data-filter-group>
-        <h3>{{ playlist.name }} <a href="/download-playlist/{{ playlist.name }}" title="Download all as ZIP">ZIP</a></h3>
-        {% if playlist.downloaded_at %}
-        <p class="hint">Downloaded: {{ playlist.downloaded_at }}</p>
-        {% endif %}
-        <ul class="song-grid">
-        {% for video in playlist.videos %}
-            <li class="track-row" data-filter-text="{{ video.title }} {{ playlist.name }}">
-                <div class="track-title">{{ video.title }}</div>
-                <div class="track-actions">
-                    <button type="button" class="playLocal" data-src="/file/{{ video.filename.replace('\\', '/') }}" data-title="{{ video.title }}">Play</button>
-                    <a class="button secondary" href="/file/{{ video.filename.replace('\\', '/') }}?download=1">Download</a>
-                </div>
-            </li>
-        {% endfor %}
-        </ul>
+    <div class="panel search-box">
+        <h3>Search downloads</h3>
+        {% include "_voice_help.html" %}
     </div>
-    {% endfor %}
-    {% endif %}
 
-    {% if singles %}
-    <div class="single-files" data-filter-group>
-        <h3>Individual Downloads</h3>
-        <ul class="song-grid">
-        {% for video in singles %}
-            <li class="track-row" data-filter-text="{{ video.title }}">
-                <div class="track-title">
-                    {{ video.title }}
-                    {% if video.downloaded_at %}
-                    <div class="hint">{{ video.downloaded_at }}</div>
-                    {% endif %}
-                </div>
-                <div class="track-actions">
-                    <button type="button" class="playLocal" data-src="/file/{{ video.filename.replace('\\', '/') }}" data-title="{{ video.title }}">Play</button>
-                    <a class="button secondary" href="/file/{{ video.filename.replace('\\', '/') }}?download=1">Download</a>
-                </div>
-            </li>
-        {% endfor %}
-        </ul>
+    <div id="libraryRoot">
+        <p class="hint">Loading downloads...</p>
     </div>
-    {% endif %}
-
-    {% if not playlists and not singles %}
-    <p>No downloads yet.</p>
-    {% endif %}
 </div>
 {% include "_player.html" %}
 <script src="/static/voice_commands.js?v=13"></script>
-<script src="/static/player.js?v=1"></script>
-<script src="/static/downloads.js?v=10"></script>
-<script src="/static/voice.js?v=16"></script>
+<script src="/static/player.js?v=4"></script>
+<script src="/static/downloads.js?v=11"></script>
+<script src="/static/voice.js?v=17"></script>
 </body>
 </html>

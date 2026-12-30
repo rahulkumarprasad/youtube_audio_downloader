@@ -194,3 +194,4 @@ window.runYoutubeSearch = runYoutubeSearch;
 window.playResult = playResult;
 window.playSearchResult = playSearchResult;
 window.getSearchResults = () => lastResults.slice();
+window.getQueueLength = () => lastResults.length;

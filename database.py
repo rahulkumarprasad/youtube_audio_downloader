@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from datetime import datetime
 
@@ -113,6 +114,32 @@ def _migrate_legacy_table(con, cur):
     con.commit()
 
 
+def _create_jobs_table(cur):
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jobs(
+            id TEXT PRIMARY KEY,
+            url TEXT,
+            canonical_url TEXT,
+            mode TEXT,
+            playlists INTEGER,
+            max_songs INTEGER,
+            duplicate_key TEXT,
+            status TEXT,
+            progress INTEGER,
+            message TEXT,
+            started_at TEXT,
+            finished_at TEXT,
+            playlist TEXT,
+            skipped TEXT,
+            error TEXT
+        )
+        """
+    )
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_jobs_started_at ON jobs(started_at)")
+
+
 def init_db():
     con = get_db()
     cur = con.cursor()
@@ -120,9 +147,14 @@ def init_db():
     if not table_sql:
         _create_downloads_table(cur)
         con.commit()
-        con.close()
-        return
-    _migrate_legacy_table(con, cur)
+    else:
+        _migrate_legacy_table(con, cur)
+    con.close()
+
+    con = get_db()
+    cur = con.cursor()
+    _create_jobs_table(cur)
+    con.commit()
     con.close()
 
 
@@ -215,3 +247,148 @@ def update_zip_for_folder(folder_name, zip_file):
     cur.execute("UPDATE downloads SET zip_file=? WHERE folder=?", (zip_file, folder_name))
     con.commit()
     con.close()
+
+
+def get_download_by_filename(filename):
+    relative = str(filename or "").replace("\\", "/")
+    con = get_db()
+    cur = con.cursor()
+    cur.execute(
+        """
+        SELECT id, title, filename, url, canonical_key, video_id, folder, zip_file, created_at
+        FROM downloads
+        WHERE replace(filename, '\\', '/')=?
+        LIMIT 1
+        """,
+        (relative,),
+    )
+    row = cur.fetchone()
+    con.close()
+    return dict(row) if row else None
+
+
+def delete_download_by_filename(filename):
+    relative = str(filename or "").replace("\\", "/")
+    con = get_db()
+    cur = con.cursor()
+    cur.execute("DELETE FROM downloads WHERE replace(filename, '\\', '/')=?", (relative,))
+    deleted = cur.rowcount
+    con.commit()
+    con.close()
+    return deleted
+
+
+def list_downloads_by_folder(folder_name):
+    con = get_db()
+    cur = con.cursor()
+    cur.execute(
+        """
+        SELECT id, title, filename, url, canonical_key, video_id, folder, zip_file, created_at
+        FROM downloads
+        WHERE folder=?
+        """,
+        (folder_name,),
+    )
+    rows = [dict(row) for row in cur.fetchall()]
+    con.close()
+    return rows
+
+
+def delete_downloads_by_folder(folder_name):
+    con = get_db()
+    cur = con.cursor()
+    cur.execute("DELETE FROM downloads WHERE folder=?", (folder_name,))
+    deleted = cur.rowcount
+    con.commit()
+    con.close()
+    return deleted
+
+
+def _job_from_row(row):
+    skipped = []
+    raw_skipped = row["skipped"]
+    if raw_skipped:
+        try:
+            skipped = json.loads(raw_skipped)
+        except (TypeError, ValueError):
+            skipped = []
+    return {
+        "id": row["id"],
+        "url": row["url"],
+        "canonical_url": row["canonical_url"],
+        "mode": row["mode"],
+        "playlists": bool(row["playlists"]),
+        "max_songs": row["max_songs"],
+        "duplicate_key": row["duplicate_key"],
+        "status": row["status"],
+        "progress": row["progress"] or 0,
+        "message": row["message"],
+        "started_at": row["started_at"],
+        "finished_at": row["finished_at"],
+        "playlist": row["playlist"],
+        "skipped": skipped,
+        "error": row["error"],
+    }
+
+
+def save_job(job):
+    con = get_db()
+    cur = con.cursor()
+    cur.execute(
+        """
+        INSERT INTO jobs(
+            id, url, canonical_url, mode, playlists, max_songs, duplicate_key,
+            status, progress, message, started_at, finished_at, playlist, skipped, error
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            url=excluded.url,
+            canonical_url=excluded.canonical_url,
+            mode=excluded.mode,
+            playlists=excluded.playlists,
+            max_songs=excluded.max_songs,
+            duplicate_key=excluded.duplicate_key,
+            status=excluded.status,
+            progress=excluded.progress,
+            message=excluded.message,
+            started_at=excluded.started_at,
+            finished_at=excluded.finished_at,
+            playlist=excluded.playlist,
+            skipped=excluded.skipped,
+            error=excluded.error
+        """,
+        (
+            job.get("id"),
+            job.get("url"),
+            job.get("canonical_url"),
+            job.get("mode"),
+            1 if job.get("playlists") else 0,
+            job.get("max_songs"),
+            job.get("duplicate_key"),
+            job.get("status"),
+            job.get("progress") or 0,
+            job.get("message"),
+            job.get("started_at"),
+            job.get("finished_at"),
+            job.get("playlist"),
+            json.dumps(job.get("skipped") or []),
+            job.get("error"),
+        ),
+    )
+    con.commit()
+    con.close()
+
+
+def load_jobs():
+    con = get_db()
+    cur = con.cursor()
+    cur.execute(
+        """
+        SELECT id, url, canonical_url, mode, playlists, max_songs, duplicate_key,
+               status, progress, message, started_at, finished_at, playlist, skipped, error
+        FROM jobs
+        ORDER BY started_at DESC
+        """
+    )
+    rows = [_job_from_row(row) for row in cur.fetchall()]
+    con.close()
+    return rows

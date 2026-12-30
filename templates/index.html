@@ -5,7 +5,7 @@
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>YouTube Audio Downloader</title>
-    <link rel="stylesheet" href="/static/app.css?v=11">
+    <link rel="stylesheet" href="/static/app.css?v=16">
 </head>
 <body>
     <div class="wrap">
@@ -19,15 +19,19 @@
             Playlist-only links download as playlists automatically.
         </p>
 
-        <div class="panel search-box">
-            <h3>Search YouTube</h3>
+        <div class="search-sticky">
             <form id="searchForm" class="search-row">
                 <input type="search" id="searchQuery" name="q" placeholder="Search songs" required>
                 <button id="searchBtn" type="submit">Search</button>
                 {% include "_voice_buttons.html" %}
             </form>
-            {% include "_voice_help.html" %}
+            <div id="voiceStatus" class="hint listening-status">Tap Voice control, allow the microphone, then say Voice control on.</div>
             <div id="searchStatus" class="hint">Search for a song or artist. Results are songs only.</div>
+        </div>
+
+        <div class="panel search-box">
+            <h3>Search YouTube</h3>
+            {% include "_voice_help.html" %}
             <div id="searchResults"></div>
         </div>
 
@@ -53,7 +57,10 @@
                 <label for="cookie_file">Cookie file path (optional)</label><br>
                 <input type="text" id="cookie_file" name="cookie_file" placeholder="C:\path\to\cookies.txt">
             </div>
-            <button id="submitBtn">Download</button>
+            <div class="download-row">
+                <button id="submitBtn">Download</button>
+                <button id="cancelDownloadBtn" class="secondary hidden" type="button">Cancel download</button>
+            </div>
             <div id="statusMessage" class="hint" style="margin-top: 10px; min-height: 24px;">Ready to download.</div>
             <progress id="bar" value="0" max="100"></progress>
         </form>
@@ -62,9 +69,9 @@
     {% include "_player.html" %}
 
     <script src="/static/voice_commands.js?v=13"></script>
-    <script src="/static/player.js?v=1"></script>
-    <script src="/static/search.js?v=12"></script>
-    <script src="/static/voice.js?v=16"></script>
-    <script src="/static/progress.js?v=5"></script>
+    <script src="/static/player.js?v=4"></script>
+    <script src="/static/search.js?v=13"></script>
+    <script src="/static/voice.js?v=17"></script>
+    <script src="/static/progress.js?v=6"></script>
 </body>
 </html>

@@ -5,12 +5,39 @@ const playerStatus = document.getElementById("playerStatus");
 const playerAudio = document.getElementById("playerAudio");
 const prevBtn = document.getElementById("prevBtn");
 const nextBtn = document.getElementById("nextBtn");
+const shuffleBtn = document.getElementById("shuffleBtn");
+const repeatBtn = document.getElementById("repeatBtn");
+const volumeSlider = document.getElementById("playerVolume");
 
 let currentIndex = -1;
 let currentTrack = null;
 let ducked = false;
 let volumeBeforeDuck = 1;
 const DUCK_VOLUME = 0.1;
+const REPEAT_MODES = ["off", "all", "one"];
+
+function readStoredVolume() {
+    if (localStorage.getItem("playerVolumeVersion") !== "2") {
+        localStorage.setItem("playerVolume", "1");
+        localStorage.setItem("playerVolumeVersion", "2");
+        return 1;
+    }
+    const raw = localStorage.getItem("playerVolume");
+    if (raw === null || raw === "") {
+        return 1;
+    }
+    const stored = Number(raw);
+    if (Number.isFinite(stored)) {
+        return Math.min(1, Math.max(0, stored));
+    }
+    return 1;
+}
+
+let preferredVolume = readStoredVolume();
+let shuffleOn = localStorage.getItem("playerShuffle") === "1";
+let repeatMode = REPEAT_MODES.includes(localStorage.getItem("playerRepeat"))
+    ? localStorage.getItem("playerRepeat")
+    : "off";
 
 function setPlayerStatus(message, isError = false) {
     if (!playerStatus) {
@@ -24,6 +51,36 @@ function showPlayer() {
     if (playerBox) {
         playerBox.classList.add("visible");
     }
+}
+
+function applyVolume(value) {
+    preferredVolume = Math.min(1, Math.max(0, Number(value) || 0));
+    localStorage.setItem("playerVolume", String(preferredVolume));
+    if (volumeSlider) {
+        volumeSlider.value = String(preferredVolume);
+    }
+    if (playerAudio && !ducked) {
+        playerAudio.volume = preferredVolume;
+    }
+}
+
+function refreshModeButtons() {
+    if (shuffleBtn) {
+        shuffleBtn.setAttribute("aria-pressed", shuffleOn ? "true" : "false");
+        shuffleBtn.textContent = shuffleOn ? "Shuffle on" : "Shuffle";
+    }
+    if (repeatBtn) {
+        const labels = { off: "Repeat off", all: "Repeat all", one: "Repeat one" };
+        repeatBtn.textContent = labels[repeatMode] || "Repeat off";
+        repeatBtn.setAttribute("aria-pressed", repeatMode === "off" ? "false" : "true");
+    }
+}
+
+function queueLength() {
+    if (typeof window.getQueueLength === "function") {
+        return window.getQueueLength();
+    }
+    return 0;
 }
 
 function updateMediaSession(title) {
@@ -63,7 +120,7 @@ async function playTrack(track) {
     playerAudio.pause();
     playerAudio.src = track.src;
     unduckPlayback();
-    playerAudio.volume = 1;
+    playerAudio.volume = preferredVolume;
     try {
         await playerAudio.play();
         updateMediaSession(track.title);
@@ -83,10 +140,10 @@ function duckPlayback() {
         return false;
     }
     if (!ducked) {
-        volumeBeforeDuck = playerAudio.volume > 0 ? playerAudio.volume : 1;
+        volumeBeforeDuck = playerAudio.volume > 0 ? playerAudio.volume : preferredVolume;
         ducked = true;
     }
-    playerAudio.volume = DUCK_VOLUME;
+    playerAudio.volume = Math.min(DUCK_VOLUME, preferredVolume || DUCK_VOLUME);
     return true;
 }
 
@@ -94,7 +151,7 @@ function unduckPlayback() {
     if (!ducked || !playerAudio) {
         return;
     }
-    playerAudio.volume = volumeBeforeDuck || 1;
+    playerAudio.volume = volumeBeforeDuck || preferredVolume;
     ducked = false;
 }
 
@@ -128,15 +185,53 @@ async function resumePlayback() {
     }
 }
 
+function nextQueueIndex() {
+    const length = queueLength();
+    if (!length) {
+        return currentIndex + 1;
+    }
+    if (shuffleOn && length > 1) {
+        let next = currentIndex;
+        while (next === currentIndex) {
+            next = Math.floor(Math.random() * length);
+        }
+        return next;
+    }
+    if (currentIndex + 1 < length) {
+        return currentIndex + 1;
+    }
+    if (repeatMode === "all") {
+        return 0;
+    }
+    return -1;
+}
+
 async function playNextResult() {
+    if (repeatMode === "one" && currentTrack) {
+        return playTrack({ ...currentTrack, index: currentIndex });
+    }
     if (typeof window.playSearchResult !== "function") {
         return false;
     }
-    return window.playSearchResult(currentIndex + 1);
+    const nextIndex = nextQueueIndex();
+    if (nextIndex < 0) {
+        setPlayerStatus("End of queue.");
+        return false;
+    }
+    return window.playSearchResult(nextIndex);
 }
 
 async function playPreviousResult() {
-    if (currentIndex <= 0 || typeof window.playSearchResult !== "function") {
+    if (typeof window.playSearchResult !== "function") {
+        return false;
+    }
+    if (shuffleOn && queueLength() > 1) {
+        return playNextResult();
+    }
+    if (currentIndex <= 0) {
+        if (repeatMode === "all" && queueLength() > 0) {
+            return window.playSearchResult(queueLength() - 1);
+        }
         setPlayerStatus("No previous song.", true);
         return false;
     }
@@ -149,11 +244,38 @@ if (prevBtn) {
 if (nextBtn) {
     nextBtn.addEventListener("click", () => playNextResult());
 }
+if (shuffleBtn) {
+    shuffleBtn.addEventListener("click", () => {
+        shuffleOn = !shuffleOn;
+        localStorage.setItem("playerShuffle", shuffleOn ? "1" : "0");
+        refreshModeButtons();
+    });
+}
+if (repeatBtn) {
+    repeatBtn.addEventListener("click", () => {
+        const index = REPEAT_MODES.indexOf(repeatMode);
+        repeatMode = REPEAT_MODES[(index + 1) % REPEAT_MODES.length];
+        localStorage.setItem("playerRepeat", repeatMode);
+        refreshModeButtons();
+    });
+}
+if (volumeSlider) {
+    volumeSlider.value = String(preferredVolume);
+    volumeSlider.addEventListener("input", () => applyVolume(volumeSlider.value));
+}
 if (playerAudio) {
+    playerAudio.volume = preferredVolume;
+    playerAudio.addEventListener("volumechange", () => {
+        if (!ducked) {
+            applyVolume(playerAudio.volume);
+        }
+    });
     playerAudio.addEventListener("ended", () => {
         playNextResult();
     });
 }
+
+refreshModeButtons();
 
 window.playTrack = playTrack;
 window.pausePlayback = pausePlayback;

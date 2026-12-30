@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from yt_dlp import YoutubeDL
 
 from config import AUDIO_FORMAT, DOWNLOAD_PATH, MAX_CONCURRENT_DOWNLOADS, QUALITY
+from jobs import DownloadCancelled
 from paths import ensure_download_dir
 from youtube_urls import VIDEO_ID_RE, parse_youtube_url
 
@@ -58,6 +59,7 @@ class AudioDownloader:
         use_cookies=False,
         browser="chrome",
         cookie_file=None,
+        cancel_event=None,
     ):
         self.progress_callback = progress_callback
         self.playlists = playlists
@@ -65,6 +67,7 @@ class AudioDownloader:
         self.use_cookies = use_cookies
         self.browser = browser.lower() if browser else "chrome"
         self.cookie_file = cookie_file
+        self.cancel_event = cancel_event or threading.Event()
         self._lock = threading.Lock()
         self._zip_lock = threading.Lock()
         self.zip_files_obj = None
@@ -102,7 +105,12 @@ class AudioDownloader:
         if self.progress_callback:
             self.progress_callback(max(0, min(100, int(value))), message)
 
+    def _raise_if_cancelled(self):
+        if self.cancel_event.is_set():
+            raise DownloadCancelled("Download cancelled.")
+
     def _hook(self, data):
+        self._raise_if_cancelled()
         if data.get("status") != "downloading" or self.playlists:
             return
         total = data.get("total_bytes") or data.get("total_bytes_estimate")
@@ -333,6 +341,7 @@ class AudioDownloader:
             "logger": ydl_logger,
         })
         try:
+            self._raise_if_cancelled()
             with YoutubeDL(single_opts) as ydl_single:
                 info_single = ydl_single.extract_info(video_url, download=False)
                 if not isinstance(info_single, dict):
@@ -363,7 +372,11 @@ class AudioDownloader:
                     "video_id": video_id,
                     "url": video_url,
                 }
+        except DownloadCancelled:
+            raise
         except Exception as exc:
+            if self.cancel_event.is_set():
+                raise DownloadCancelled("Download cancelled.") from exc
             logger.warning("Skipping %s: %s", video_url, exc)
             return {"skipped": True, "url": video_url, "reason": str(exc)}
 
@@ -372,6 +385,7 @@ class AudioDownloader:
         self.playlists = playlist_mode
         auth_opts = self._auth_opts()
         folder_name = None
+        self._raise_if_cancelled()
         self._report(2, "Reading YouTube metadata")
 
         try:
@@ -470,9 +484,27 @@ class AudioDownloader:
                     for entry in entries
                 }
                 for future in as_completed(futures):
+                    if self.cancel_event.is_set():
+                        for pending in futures:
+                            pending.cancel()
+                        raise DownloadCancelled(
+                            "Download cancelled.",
+                            results=results,
+                            skipped=skipped,
+                            folder_name=folder_name,
+                        )
                     entry = futures[future]
                     try:
                         result = future.result()
+                    except DownloadCancelled:
+                        for pending in futures:
+                            pending.cancel()
+                        raise DownloadCancelled(
+                            "Download cancelled.",
+                            results=results,
+                            skipped=skipped,
+                            folder_name=folder_name,
+                        )
                     except Exception as exc:
                         result = {"skipped": True, "url": entry["url"], "reason": str(exc)}
                     if result and not result.get("skipped"):
@@ -489,6 +521,13 @@ class AudioDownloader:
             self.set_zip_file_path(folder_name)
             self.close_zip_file()
 
+        if self.cancel_event.is_set():
+            raise DownloadCancelled(
+                "Download cancelled.",
+                results=results,
+                skipped=skipped,
+                folder_name=folder_name,
+            )
         if not results:
             return folder_name, [], skipped or [{"url": url, "reason": "Every playlist item failed to download."}]
         self._report(100, "Playlist download complete")

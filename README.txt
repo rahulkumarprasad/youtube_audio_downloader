@@ -9,11 +9,11 @@ What this project is
 Key files
 - app.py — Flask server, validation, and background jobs
 - youtube_urls.py — URL parsing and duplicate keys
-- youtube_search.py — real YouTube search
+- youtube_search.py — real YouTube search with song filtering and result cache
 - youtube_play.py — in-app audio playback
 - downloader/audio_downloader.py — download logic
 - database.py — SQLite schema and migration
-- jobs.py — in-memory job tracking
+- jobs.py — persisted job tracking and cancel
 - templates/*.html, static/progress.js — frontend
 - run.bat / run.sh — production start scripts
 
@@ -53,8 +53,10 @@ How to use
    On a phone, open the HTTPS tunnel in Chrome, tap Voice control, and allow the microphone.
    After commands are on, you can say a song name, Search [song], Play, Play 2, Next, Previous, Stop, Interrupt, or Resume. Hindi commands such as रोको and अगला also work.
    Home search plays from YouTube. Downloaded files play only on the Downloads page.
+   Choose English or Hindi for voice recognition. The player can shuffle, repeat, and remember volume.
    While a song is playing, speaking lowers the volume so Stop and Interrupt can be heard.
-   On the Downloads page you can search downloaded songs, use the same voice commands, and play local files.
+   On the Downloads page you can search downloaded songs, page through the library, delete songs or playlists, use the same voice commands, and play local files.
+   Active downloads can be cancelled. Job status is kept if the server restarts.
    Keep the phone screen on for voice commands. A locked phone stops the microphone; unlock the page and listening resumes.
 3. Paste a YouTube URL.
 4. Enable playlist mode for Mix, playlist, or channel collections.
@@ -78,8 +80,10 @@ Useful endpoints
 - /play-info/<video_id>
 - /audio-stream/<video_id>
 - /downloads
+- /api/library
 - /active-downloads
 - /jobs/<job_id>
+- /jobs/<job_id>/cancel
 - /file/<path:filename>
 - /download-playlist/<folder_name>
 - /health

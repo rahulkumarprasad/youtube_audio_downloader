@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Active Downloads</title>
-    <link rel="stylesheet" href="/static/app.css?v=4">
+    <link rel="stylesheet" href="/static/app.css?v=16">
 </head>
 <body>
     <div class="wrap">
@@ -14,49 +14,10 @@
         </div>
 
         <h2>Active Downloads</h2>
+        <p class="hint">Cancel a running download, or review jobs from this session and earlier restarts.</p>
         <div id="jobs"></div>
-        <p id="empty" class="hint">No active downloads right now.</p>
+        <p id="empty" class="hint">No downloads to show yet.</p>
     </div>
-
-    <script>
-        const jobsEl = document.getElementById("jobs");
-        const emptyEl = document.getElementById("empty");
-
-        function escapeHtml(value) {
-            return String(value || "")
-                .replaceAll("&", "&amp;")
-                .replaceAll("<", "&lt;")
-                .replaceAll(">", "&gt;")
-                .replaceAll('"', "&quot;");
-        }
-
-        function render(jobs) {
-            jobsEl.innerHTML = "";
-            emptyEl.style.display = jobs.length ? "none" : "block";
-            jobs.forEach(item => {
-                const card = document.createElement("div");
-                card.className = "download-card";
-                card.innerHTML = `
-                    <div><strong>URL:</strong> ${escapeHtml(item.url || "")}</div>
-                    <div><strong>Mode:</strong> ${item.playlists ? "Playlist" : "Single video"}</div>
-                    <div><strong>Started:</strong> ${escapeHtml(item.started_at || "")}</div>
-                    <div class="status">Status: ${escapeHtml(item.status)}</div>
-                    <div>${escapeHtml(item.message || "")}</div>
-                    <progress value="${item.progress || 0}" max="100"></progress>
-                    <div><strong>Progress:</strong> ${item.progress || 0}%</div>
-                `;
-                jobsEl.appendChild(card);
-            });
-        }
-
-        async function refresh() {
-            const response = await fetch("/jobs");
-            const data = await response.json();
-            render(data.jobs || []);
-        }
-
-        refresh();
-        setInterval(refresh, 1000);
-    </script>
+    <script src="/static/active_downloads.js?v=1"></script>
 </body>
 </html>

@@ -1,6 +1,7 @@
 (function () {
 const voiceToggle = document.getElementById("voiceToggle");
 const voiceOverride = document.getElementById("voiceOverride");
+const voiceLang = document.getElementById("voiceLang");
 const voiceStatus = document.getElementById("voiceStatus");
 const voicePlayerAudio = document.getElementById("playerAudio");
 
@@ -19,15 +20,27 @@ let restoreVolumeTimer = null;
 let restartTimer = null;
 let wakeLock = null;
 
+function defaultVoiceLang() {
+    const stored = localStorage.getItem("voiceLang");
+    if (stored === "hi-IN" || stored === "en-IN") {
+        return stored;
+    }
+    return /^hi\b/i.test(String(navigator.language || "")) ? "hi-IN" : "en-IN";
+}
+
 function speechRecognitionLang() {
-    const lang = String(navigator.language || "en-IN");
-    if (/^hi\b/i.test(lang)) {
-        return "hi-IN";
+    if (voiceLang && (voiceLang.value === "hi-IN" || voiceLang.value === "en-IN")) {
+        return voiceLang.value;
     }
-    if (/^en-IN$/i.test(lang) || /^en$/i.test(lang)) {
-        return lang.toLowerCase() === "en" ? "en-IN" : lang;
+    return defaultVoiceLang();
+}
+
+function applyVoiceLang() {
+    const lang = defaultVoiceLang();
+    if (voiceLang) {
+        voiceLang.value = lang;
     }
-    return lang;
+    localStorage.setItem("voiceLang", lang);
 }
 
 function setVoiceStatus(message, isError = false) {
@@ -460,6 +473,18 @@ window.addEventListener("pageshow", () => {
         scheduleRecognitionRestart();
     }
 });
+
+if (voiceLang) {
+    applyVoiceLang();
+    voiceLang.addEventListener("change", () => {
+        localStorage.setItem("voiceLang", voiceLang.value);
+        if (micReady) {
+            stopRecognition();
+            setVoiceStatus(`Voice language set to ${voiceLang.value === "hi-IN" ? "Hindi" : "English"}.`);
+            scheduleRecognitionRestart();
+        }
+    });
+}
 
 refreshVoiceButtons();
 setVoiceStatus(idleStatus());

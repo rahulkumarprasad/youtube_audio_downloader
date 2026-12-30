@@ -54,6 +54,19 @@ class AppTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.get_json()["status"], "error")
 
+    def test_library_endpoint_returns_browse_payload(self):
+        response = self.client.get("/api/library")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["mode"], "browse")
+        self.assertIn("playlists", payload)
+        self.assertIn("recent", payload)
+
+    def test_cancel_unknown_job(self):
+        response = self.client.post("/jobs/missing-job/cancel")
+        self.assertEqual(response.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
