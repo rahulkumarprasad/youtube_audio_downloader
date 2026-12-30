@@ -49,6 +49,11 @@ class AppTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("ffmpeg", response.get_json())
 
+    def test_play_info_rejects_invalid_video_id(self):
+        response = self.client.get("/play-info/bad")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["status"], "error")
+
 
 if __name__ == "__main__":
     unittest.main()

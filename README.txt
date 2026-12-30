@@ -9,6 +9,8 @@ What this project is
 Key files
 - app.py — Flask server, validation, and background jobs
 - youtube_urls.py — URL parsing and duplicate keys
+- youtube_search.py — real YouTube search
+- youtube_play.py — in-app audio playback
 - downloader/audio_downloader.py — download logic
 - database.py — SQLite schema and migration
 - jobs.py — in-memory job tracking
@@ -44,10 +46,15 @@ How to start
 
 How to use
 1. Open http://localhost:5000
-2. Paste a YouTube URL.
-3. Enable playlist mode for Mix, playlist, or channel collections.
+2. Search YouTube, then Play a result to hear it in the bottom player, or Download it.
+   Click Voice control once to allow the microphone, then say "Voice control on".
+   After that you can say Search [song], Play, Play 2, Next, Previous, Stop, Interrupt, Resume, or Voice control off.
+   While a song is playing, speaking lowers the volume so Stop and Interrupt can be heard.
+   On the Downloads page you can filter songs and play them in the browser.
+3. Paste a YouTube URL.
+4. Enable playlist mode for Mix, playlist, or channel collections.
    Playlist-only and channel links switch to playlist mode automatically.
-4. Watch live progress, then open /downloads.
+5. Watch live progress, then open /downloads.
 
 Supported links
 - https://www.youtube.com/watch?v=VIDEO_ID
@@ -62,6 +69,9 @@ Supported links
 - Channel links such as https://www.youtube.com/@channel/videos
 
 Useful endpoints
+- /search?q=...
+- /play-info/<video_id>
+- /audio-stream/<video_id>
 - /downloads
 - /active-downloads
 - /jobs/<job_id>

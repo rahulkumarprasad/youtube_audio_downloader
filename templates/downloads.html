@@ -2,61 +2,73 @@
 <html>
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Downloads</title>
-    <style>
-        body { font-family: Arial, sans-serif; margin: 20px; }
-        .playlist { margin: 20px 0; padding: 15px; background-color: #f5f5f5; border-left: 4px solid #4CAF50; border-radius: 4px; }
-        .playlist h3 { margin-top: 0; color: #2c3e50; }
-        .playlist ul, .single-files ul { margin: 10px 0; padding-left: 20px; }
-        .playlist li, .single-files li { margin: 8px 0; }
-        a.back-link { display: inline-block; margin-top: 20px; padding: 10px 20px; background-color: #4CAF50; color: white; text-decoration: none; border-radius: 4px; }
-    </style>
+    <link rel="stylesheet" href="/static/app.css?v=6">
 </head>
 <body>
-<h2>Downloads</h2>
-<p>
-    <a href="/">Home</a>
-    |
-    <a href="/active-downloads">Active downloads</a>
-</p>
+<div class="wrap">
+    <div class="nav">
+        <a href="/">Home / Search</a>
+        <a href="/active-downloads">Active downloads</a>
+    </div>
 
-{% if playlists %}
-<h3>Playlists</h3>
-{% for playlist in playlists %}
-<div class="playlist">
-    <h3>{{ playlist.name }} <a href="/download-playlist/{{ playlist.name }}" title="Download all as ZIP">ZIP</a></h3>
-    {% if playlist.downloaded_at %}
-    <p>Downloaded: {{ playlist.downloaded_at }}</p>
+    <h2>Downloads</h2>
+    <div class="panel">
+        <input type="search" id="downloadFilter" placeholder="Filter downloaded songs">
+        <div id="downloadPlayerStatus" class="hint">Play a downloaded song here, or download the file.</div>
+        <audio id="downloadAudio" controls preload="none" style="width:100%; margin-top:10px;"></audio>
+    </div>
+
+    {% if playlists %}
+    <h3>Playlists</h3>
+    {% for playlist in playlists %}
+    <div class="playlist" data-filter-group>
+        <h3>{{ playlist.name }} <a href="/download-playlist/{{ playlist.name }}" title="Download all as ZIP">ZIP</a></h3>
+        {% if playlist.downloaded_at %}
+        <p class="hint">Downloaded: {{ playlist.downloaded_at }}</p>
+        {% endif %}
+        <ul>
+        {% for video in playlist.videos %}
+            <li class="track-row" data-filter-text="{{ video.title }} {{ playlist.name }}">
+                <div>{{ video.title }}</div>
+                <div class="track-actions">
+                    <button type="button" class="playLocal" data-src="/file/{{ video.filename.replace('\\', '/') }}" data-title="{{ video.title }}">Play</button>
+                    <a class="button secondary" href="/file/{{ video.filename.replace('\\', '/') }}?download=1">Download</a>
+                </div>
+            </li>
+        {% endfor %}
+        </ul>
+    </div>
+    {% endfor %}
     {% endif %}
-    <ul>
-    {% for video in playlist.videos %}
-        <li>{{ video.title }} - <a href="/file/{{ video.filename.replace('\\', '/') }}">Download</a></li>
-    {% endfor %}
-    </ul>
+
+    {% if singles %}
+    <div class="single-files" data-filter-group>
+        <h3>Individual Downloads</h3>
+        <ul>
+        {% for video in singles %}
+            <li class="track-row" data-filter-text="{{ video.title }}">
+                <div>
+                    {{ video.title }}
+                    {% if video.downloaded_at %}
+                    <div class="hint">{{ video.downloaded_at }}</div>
+                    {% endif %}
+                </div>
+                <div class="track-actions">
+                    <button type="button" class="playLocal" data-src="/file/{{ video.filename.replace('\\', '/') }}" data-title="{{ video.title }}">Play</button>
+                    <a class="button secondary" href="/file/{{ video.filename.replace('\\', '/') }}?download=1">Download</a>
+                </div>
+            </li>
+        {% endfor %}
+        </ul>
+    </div>
+    {% endif %}
+
+    {% if not playlists and not singles %}
+    <p>No downloads yet.</p>
+    {% endif %}
 </div>
-{% endfor %}
-{% endif %}
-
-{% if singles %}
-<div class="single-files">
-    <h3>Individual Downloads</h3>
-    <ul>
-    {% for video in singles %}
-        <li>
-            {{ video.title }} - <a href="/file/{{ video.filename.replace('\\', '/') }}">Download</a>
-            {% if video.downloaded_at %}
-            <span> ({{ video.downloaded_at }})</span>
-            {% endif %}
-        </li>
-    {% endfor %}
-    </ul>
-</div>
-{% endif %}
-
-{% if not playlists and not singles %}
-<p>No downloads yet.</p>
-{% endif %}
-
-<a href="/" class="back-link">Back</a>
+<script src="/static/downloads.js?v=6"></script>
 </body>
 </html>

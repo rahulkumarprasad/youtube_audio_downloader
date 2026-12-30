@@ -6,7 +6,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, Response, jsonify, render_template, request, send_file
 
 from config import DOWNLOAD_PATH, HOST, MAX_SONGS_DEFAULT, MAX_SONGS_LIMIT, PORT
 from database import (
@@ -23,12 +23,16 @@ from database import (
 from downloader.audio_downloader import AudioDownloader
 from jobs import JobManager
 from paths import ensure_download_dir, is_within_downloads, safe_join
+from youtube_play import PlaybackError, open_audio_stream, resolve_audio_stream
+from youtube_search import search_youtube
 from youtube_urls import InvalidYoutubeUrl, parse_youtube_url, resolve_download_target
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
+app.config["TEMPLATES_AUTO_RELOAD"] = True
+app.jinja_env.auto_reload = True
 jobs = JobManager()
 ensure_download_dir()
 init_db()
@@ -209,6 +213,74 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/search")
+def search():
+    query = request.args.get("q", "")
+    limit = request.args.get("limit", 10)
+    try:
+        results = search_youtube(query, limit=limit)
+    except ValueError as exc:
+        return json_error(str(exc), 400)
+    except Exception as exc:
+        logger.exception("YouTube search failed")
+        return json_error(f"YouTube search failed: {exc}", 502)
+    return jsonify({"status": "ok", "query": query.strip(), "results": results})
+
+
+@app.route("/play-info/<video_id>")
+def play_info(video_id):
+    try:
+        stream = resolve_audio_stream(video_id)
+    except ValueError as exc:
+        return json_error(str(exc), 400)
+    except PlaybackError as exc:
+        return json_error(str(exc), 502)
+    except Exception as exc:
+        logger.exception("YouTube playback lookup failed")
+        return json_error(f"Could not load audio: {exc}", 502)
+    return jsonify({
+        "status": "ok",
+        "video_id": stream["video_id"],
+        "title": stream["title"],
+        "mime": stream["mime"],
+        "stream_url": f"/audio-stream/{stream['video_id']}",
+    })
+
+
+@app.route("/audio-stream/<video_id>")
+def audio_stream(video_id):
+    try:
+        upstream, stream = open_audio_stream(video_id, request.headers.get("Range"))
+    except ValueError as exc:
+        return json_error(str(exc), 400)
+    except PlaybackError as exc:
+        return json_error(str(exc), 502)
+    except Exception as exc:
+        logger.exception("YouTube audio stream failed")
+        return json_error(f"Could not play this video: {exc}", 502)
+
+    def generate():
+        try:
+            while True:
+                chunk = upstream.read(64 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            upstream.close()
+
+    headers = {
+        "Content-Type": upstream.headers.get("Content-Type") or stream["mime"],
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+    }
+    for key in ("Content-Length", "Content-Range"):
+        value = upstream.headers.get(key)
+        if value:
+            headers[key] = value
+    return Response(generate(), status=getattr(upstream, "status", 200), headers=headers)
+
+
 @app.route("/inspect")
 def inspect_url():
     raw_url = request.args.get("url", "")
@@ -376,7 +448,8 @@ def file(filename):
         return "Forbidden", 403
     if not full_path.is_file():
         return "Not found", 404
-    return send_file(full_path, as_attachment=True)
+    as_attachment = request.args.get("download") == "1"
+    return send_file(full_path, as_attachment=as_attachment)
 
 
 @app.route("/download-playlist/<folder_name>")
