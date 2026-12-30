@@ -23,7 +23,7 @@ html, body {
 }
 
 body {
-    padding: 20px 20px 120px;
+    padding: 20px 20px 190px;
 }
 
 a { color: var(--accent); }
@@ -118,7 +118,8 @@ button:disabled {
     cursor: wait;
 }
 
-#voiceToggle[aria-pressed="true"] {
+#voiceToggle[aria-pressed="true"],
+#voiceOverride[aria-pressed="true"] {
     background: var(--good);
     color: #082016;
 }
@@ -166,7 +167,11 @@ button:disabled {
     box-shadow: 0 0 0 1px var(--accent);
     background: rgba(76, 157, 255, 0.12);
     scroll-margin-top: 24px;
-    scroll-margin-bottom: 150px;
+    scroll-margin-bottom: 190px;
+}
+
+.track-row {
+    scroll-margin-bottom: 190px;
 }
 
 .result img {

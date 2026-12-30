@@ -5,7 +5,7 @@
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>YouTube Audio Downloader</title>
-    <link rel="stylesheet" href="/static/app.css?v=8">
+    <link rel="stylesheet" href="/static/app.css?v=11">
 </head>
 <body>
     <div class="wrap">
@@ -24,20 +24,9 @@
             <form id="searchForm" class="search-row">
                 <input type="search" id="searchQuery" name="q" placeholder="Search songs" required>
                 <button id="searchBtn" type="submit">Search</button>
-                <button id="voiceToggle" class="secondary" type="button" aria-pressed="false">Voice control</button>
+                {% include "_voice_buttons.html" %}
             </form>
-            <div id="voiceStatus" class="hint">Click Voice control to allow the microphone, then say Voice control on.</div>
-            <div class="hint">While a song plays, speaking lowers the volume so Stop and Interrupt can be heard.</div>
-            <div class="command-list">
-                <span>Voice control on</span>
-                <span>Search [song]</span>
-                <span>Play</span>
-                <span>Play 2</span>
-                <span>Next</span>
-                <span>Previous</span>
-                <span>Stop / Interrupt</span>
-                <span>Resume</span>
-            </div>
+            {% include "_voice_help.html" %}
             <div id="searchStatus" class="hint">Search for a song or artist. Results are songs only.</div>
             <div id="searchResults"></div>
         </div>
@@ -70,23 +59,12 @@
         </form>
     </div>
 
-    <div id="playerBox" class="player-bar">
-        <div class="player-bar-inner">
-            <div id="playerTitle" class="player-title"></div>
-            <div id="playerStatus" class="hint">Press Play on a search result.</div>
-            <div class="player-controls">
-                <button id="prevBtn" class="secondary" type="button">Previous</button>
-                <button id="nextBtn" class="secondary" type="button">Next</button>
-                <button id="downloadCurrentBtn" class="secondary" type="button">Download this</button>
-            </div>
-            <audio id="playerAudio" controls preload="auto"></audio>
-        </div>
-    </div>
+    {% include "_player.html" %}
 
-    <script src="/static/vad.js?v=5"></script>
-    <script src="/static/voice_commands.js?v=5"></script>
-    <script src="/static/search.js?v=8"></script>
-    <script src="/static/voice.js?v=6"></script>
+    <script src="/static/voice_commands.js?v=13"></script>
+    <script src="/static/player.js?v=1"></script>
+    <script src="/static/search.js?v=12"></script>
+    <script src="/static/voice.js?v=16"></script>
     <script src="/static/progress.js?v=5"></script>
 </body>
 </html>

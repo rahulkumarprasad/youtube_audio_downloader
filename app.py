@@ -22,6 +22,7 @@ from database import (
 )
 from downloader.audio_downloader import AudioDownloader
 from jobs import JobManager
+from local_library import find_local_song, search_local_songs
 from paths import ensure_download_dir, is_within_downloads, safe_join
 from youtube_play import PlaybackError, open_audio_stream, resolve_audio_stream
 from youtube_search import search_youtube
@@ -210,7 +211,10 @@ def run_download_job(job_id, target, options):
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template(
+        "index.html",
+        voice_help_hint="Home search plays from YouTube. Keep this screen on for voice commands. After the phone locks, unlock it and listening resumes.",
+    )
 
 
 @app.route("/search")
@@ -225,6 +229,24 @@ def search():
         logger.exception("YouTube search failed")
         return json_error(f"YouTube search failed: {exc}", 502)
     return jsonify({"status": "ok", "query": query.strip(), "results": results})
+
+
+@app.route("/local-song")
+def local_song():
+    video_id = (request.args.get("video_id") or "").strip()
+    query = (request.args.get("q") or "").strip()
+    if not video_id and not query:
+        return json_error("Provide a song name or video id.")
+    song = find_local_song(video_id=video_id, query=query)
+    if not song:
+        return jsonify({"status": "ok", "found": False})
+    return jsonify({"status": "ok", "found": True, **song})
+
+
+@app.route("/local-songs")
+def local_songs():
+    query = (request.args.get("q") or "").strip()
+    return jsonify({"status": "ok", "query": query, "results": search_local_songs(query)})
 
 
 @app.route("/play-info/<video_id>")
@@ -244,6 +266,7 @@ def play_info(video_id):
         "title": stream["title"],
         "mime": stream["mime"],
         "stream_url": f"/audio-stream/{stream['video_id']}",
+        "source": "youtube",
     })
 
 
@@ -432,7 +455,12 @@ def downloads():
     for single in singles:
         single["downloaded_at"] = format_download_time(item_download_time(single))
 
-    return render_template("downloads.html", playlists=playlist_items, singles=singles)
+    return render_template(
+        "downloads.html",
+        playlists=playlist_items,
+        singles=singles,
+        voice_help_hint="This page plays downloaded files. Keep this screen on for voice commands. After the phone locks, unlock it and listening resumes.",
+    )
 
 
 @app.route("/active-downloads")

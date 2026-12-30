@@ -3,22 +3,11 @@ const searchQuery = document.getElementById("searchQuery");
 const searchBtn = document.getElementById("searchBtn");
 const searchStatus = document.getElementById("searchStatus");
 const searchResults = document.getElementById("searchResults");
-const playerBox = document.getElementById("playerBox");
-const playerTitle = document.getElementById("playerTitle");
-const playerStatus = document.getElementById("playerStatus");
-const playerAudio = document.getElementById("playerAudio");
 const downloadUrlInput = document.getElementById("url");
-const prevBtn = document.getElementById("prevBtn");
-const nextBtn = document.getElementById("nextBtn");
 const downloadCurrentBtn = document.getElementById("downloadCurrentBtn");
 
 let lastResults = [];
-let currentIndex = -1;
-let currentItem = null;
 let loadingTimer = null;
-let ducked = false;
-let volumeBeforeDuck = 1;
-const DUCK_VOLUME = 0.1;
 
 function setSearchStatus(message, isError = false) {
     searchStatus.textContent = message;
@@ -33,16 +22,8 @@ function escapeHtml(value) {
         .replaceAll('"', "&quot;");
 }
 
-function setPlayerStatus(message, isError = false) {
-    playerStatus.textContent = message;
-    playerStatus.style.color = isError ? "#ff6b6b" : "#a9b7c6";
-}
-
-function showPlayer() {
-    playerBox.classList.add("visible");
-}
-
 function highlightPlaying() {
+    const currentIndex = window.getCurrentIndex();
     document.querySelectorAll(".result").forEach((card, index) => {
         card.classList.toggle("playing", index === currentIndex);
     });
@@ -59,10 +40,10 @@ function scrollToPlayingSong() {
 function startLoadingTicker() {
     const started = Date.now();
     clearInterval(loadingTimer);
-    setPlayerStatus("Loading audio from YouTube...");
+    window.setPlayerStatus("Loading audio from YouTube...");
     loadingTimer = setInterval(() => {
         const seconds = Math.round((Date.now() - started) / 1000);
-        setPlayerStatus(`Loading audio from YouTube... ${seconds}s`);
+        window.setPlayerStatus(`Loading audio from YouTube... ${seconds}s`);
     }, 1000);
 }
 
@@ -79,85 +60,35 @@ function prefetchPlayInfo(item) {
 
 async function playResult(item, index = -1) {
     if (!item) {
-        setPlayerStatus("No song is ready to play.", true);
+        window.setPlayerStatus("No song is ready to play.", true);
         return false;
     }
-    currentItem = item;
-    currentIndex = index;
-    showPlayer();
-    highlightPlaying();
-    scrollToPlayingSong();
-    playerTitle.textContent = item.title;
+    window.showPlayer();
     startLoadingTicker();
-    playerAudio.pause();
-    playerAudio.removeAttribute("src");
-    playerAudio.load();
     try {
         const response = await fetch(`/play-info/${encodeURIComponent(item.video_id)}`);
         const payload = await response.json();
-        if (!response.ok) {
-            stopLoadingTicker();
-            setPlayerStatus(payload.message || "Could not load audio.", true);
+        stopLoadingTicker();
+        if (!response.ok || !payload.stream_url) {
+            window.setPlayerStatus(payload.message || "Could not load audio.", true);
             return false;
         }
-        unduckPlayback();
-        playerAudio.volume = 1;
-        playerAudio.src = payload.stream_url;
-        await playerAudio.play();
-        stopLoadingTicker();
-        setPlayerStatus("Playing audio.");
-        prefetchPlayInfo(lastResults[currentIndex + 1]);
-        return true;
+        const played = await window.playTrack({
+            title: item.title || payload.title,
+            src: payload.stream_url,
+            index,
+            source: "youtube",
+            statusText: "Playing audio.",
+            onPlay: () => {
+                highlightPlaying();
+                scrollToPlayingSong();
+                prefetchPlayInfo(lastResults[index + 1]);
+            },
+        });
+        return played;
     } catch (error) {
         stopLoadingTicker();
-        setPlayerStatus("Could not play this video.", true);
-        return false;
-    }
-}
-
-function duckPlayback() {
-    if (!playerAudio || playerAudio.paused || playerAudio.ended) {
-        return false;
-    }
-    if (!ducked) {
-        volumeBeforeDuck = playerAudio.volume > 0 ? playerAudio.volume : 1;
-        ducked = true;
-    }
-    playerAudio.volume = DUCK_VOLUME;
-    return true;
-}
-
-function unduckPlayback() {
-    if (!ducked) {
-        return;
-    }
-    playerAudio.volume = volumeBeforeDuck || 1;
-    ducked = false;
-}
-
-function pausePlayback() {
-    unduckPlayback();
-    playerAudio.pause();
-    if (playerBox.classList.contains("visible")) {
-        setPlayerStatus("Paused.");
-    }
-}
-
-async function resumePlayback() {
-    if (!playerAudio.src) {
-        setPlayerStatus("No song is ready to resume.", true);
-        return false;
-    }
-    showPlayer();
-    highlightPlaying();
-    scrollToPlayingSong();
-    unduckPlayback();
-    try {
-        await playerAudio.play();
-        setPlayerStatus("Playing audio.");
-        return true;
-    } catch (error) {
-        setPlayerStatus("Could not resume this song.", true);
+        window.setPlayerStatus(error.message || "Could not play this video.", true);
         return false;
     }
 }
@@ -169,22 +100,6 @@ async function playSearchResult(index = 0) {
         return false;
     }
     return playResult(item, index);
-}
-
-async function playNextResult() {
-    if (currentIndex + 1 >= lastResults.length) {
-        setPlayerStatus("No next song in these results.", true);
-        return false;
-    }
-    return playSearchResult(currentIndex + 1);
-}
-
-async function playPreviousResult() {
-    if (currentIndex <= 0) {
-        setPlayerStatus("No previous song in these results.", true);
-        return false;
-    }
-    return playSearchResult(currentIndex - 1);
 }
 
 function useResultLink(item) {
@@ -200,7 +115,6 @@ function downloadResult(item) {
 
 function renderResults(results) {
     lastResults = Array.isArray(results) ? results.slice() : [];
-    currentIndex = -1;
     searchResults.innerHTML = "";
     if (!results.length) {
         setSearchStatus("No songs found.", true);
@@ -266,24 +180,17 @@ searchForm.addEventListener("submit", async (event) => {
     await runYoutubeSearch(searchQuery.value);
 });
 
-prevBtn.addEventListener("click", () => playPreviousResult());
-nextBtn.addEventListener("click", () => playNextResult());
-downloadCurrentBtn.addEventListener("click", () => {
-    if (currentItem) {
-        downloadResult(currentItem);
-    }
-});
-playerAudio.addEventListener("ended", () => {
-    playNextResult();
-});
+if (downloadCurrentBtn) {
+    downloadCurrentBtn.addEventListener("click", () => {
+        const index = window.getCurrentIndex();
+        const item = lastResults[index];
+        if (item) {
+            downloadResult(item);
+        }
+    });
+}
 
 window.runYoutubeSearch = runYoutubeSearch;
 window.playResult = playResult;
 window.playSearchResult = playSearchResult;
-window.playNextResult = playNextResult;
-window.playPreviousResult = playPreviousResult;
-window.pausePlayback = pausePlayback;
-window.resumePlayback = resumePlayback;
-window.duckPlayback = duckPlayback;
-window.unduckPlayback = unduckPlayback;
 window.getSearchResults = () => lastResults.slice();

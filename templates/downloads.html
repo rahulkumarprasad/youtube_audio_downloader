@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Downloads</title>
-    <link rel="stylesheet" href="/static/app.css?v=8">
+    <link rel="stylesheet" href="/static/app.css?v=11">
 </head>
 <body>
 <div class="wrap">
@@ -19,10 +19,10 @@
         <form id="downloadSearchForm" class="search-row">
             <input type="search" id="downloadFilter" name="q" placeholder="Search downloaded songs">
             <button id="downloadSearchBtn" type="submit">Search</button>
+            {% include "_voice_buttons.html" %}
         </form>
+        {% include "_voice_help.html" %}
         <div id="downloadSearchStatus" class="hint">Search downloaded songs by title.</div>
-        <div id="downloadPlayerStatus" class="hint">Play a downloaded song here, or download the file.</div>
-        <audio id="downloadAudio" controls preload="none" style="width:100%; margin-top:10px;"></audio>
     </div>
 
     {% if playlists %}
@@ -74,6 +74,10 @@
     <p>No downloads yet.</p>
     {% endif %}
 </div>
-<script src="/static/downloads.js?v=8"></script>
+{% include "_player.html" %}
+<script src="/static/voice_commands.js?v=13"></script>
+<script src="/static/player.js?v=1"></script>
+<script src="/static/downloads.js?v=10"></script>
+<script src="/static/voice.js?v=16"></script>
 </body>
 </html>

@@ -1,18 +1,14 @@
 (function () {
 const voiceToggle = document.getElementById("voiceToggle");
+const voiceOverride = document.getElementById("voiceOverride");
 const voiceStatus = document.getElementById("voiceStatus");
 const voicePlayerAudio = document.getElementById("playerAudio");
 
 const SpeechRecognitionApi = window.SpeechRecognition || window.webkitSpeechRecognition;
-const CONTROL_TYPES = new Set(["pause", "resume", "next", "previous", "sleep"]);
+const CONTROL_TYPES = new Set(["wake", "pause", "resume", "next", "previous", "sleep"]);
 
 let micReady = false;
 let voiceEnabled = false;
-let mediaStream = null;
-let audioContext = null;
-let analyser = null;
-let vad = null;
-let animationId = null;
 let recognition = null;
 let listening = false;
 let finalTranscript = "";
@@ -20,6 +16,19 @@ let interimTranscript = "";
 let commandInFlight = false;
 let finalizeTimer = null;
 let restoreVolumeTimer = null;
+let restartTimer = null;
+let wakeLock = null;
+
+function speechRecognitionLang() {
+    const lang = String(navigator.language || "en-IN");
+    if (/^hi\b/i.test(lang)) {
+        return "hi-IN";
+    }
+    if (/^en-IN$/i.test(lang) || /^en$/i.test(lang)) {
+        return lang.toLowerCase() === "en" ? "en-IN" : lang;
+    }
+    return lang;
+}
 
 function setVoiceStatus(message, isError = false) {
     voiceStatus.textContent = message;
@@ -34,16 +43,25 @@ function currentTranscript() {
     return `${finalTranscript} ${interimTranscript}`.replace(/\s+/g, " ").trim();
 }
 
+function refreshVoiceButtons() {
+    voiceToggle.textContent = micReady ? "Stop voice" : "Voice control";
+    voiceToggle.setAttribute("aria-pressed", micReady ? "true" : "false");
+    if (voiceOverride) {
+        voiceOverride.textContent = voiceEnabled ? "Commands off" : "Commands on";
+        voiceOverride.setAttribute("aria-pressed", voiceEnabled ? "true" : "false");
+    }
+}
+
 function idleStatus() {
+    if (!micReady) {
+        return "Tap Voice control, allow the microphone, then say Voice control on.";
+    }
     if (voiceEnabled) {
         return playerIsBusy()
-            ? "Playing. Speak to lower the volume, then say Stop, Interrupt, Next, Previous, Search, or Play."
-            : "Voice control on. Say a song name, Search, Play, Next, Stop, or Voice control off.";
+            ? "Listening. Say Stop, Interrupt, Next, Previous, Search, Play, or Voice control off."
+            : "Listening. Say a song name, Play, Next, Stop, or Voice control off.";
     }
-    if (micReady) {
-        return "Microphone ready. Say Voice control on.";
-    }
-    return "Click Voice control to allow the microphone, then say Voice control on.";
+    return "Microphone on. Say Voice control on, or tap Commands on.";
 }
 
 function duckForSpeech() {
@@ -56,9 +74,6 @@ function duckForSpeech() {
 function restorePlaybackVolume(delayMs = 250) {
     clearTimeout(restoreVolumeTimer);
     restoreVolumeTimer = setTimeout(() => {
-        if (vad && vad.speaking) {
-            return;
-        }
         if (typeof window.unduckPlayback === "function") {
             window.unduckPlayback();
         }
@@ -66,7 +81,10 @@ function restorePlaybackVolume(delayMs = 250) {
 }
 
 function stopRecognition() {
+    clearTimeout(restartTimer);
+    clearTimeout(finalizeTimer);
     if (!recognition) {
+        listening = false;
         return;
     }
     try {
@@ -82,27 +100,88 @@ function stopRecognition() {
 }
 
 function shouldKeepListening() {
-    return micReady && voiceEnabled && playerIsBusy() && !commandInFlight;
+    return micReady && !commandInFlight && document.visibilityState !== "hidden";
+}
+
+async function requestWakeLock() {
+    if (!navigator.wakeLock || wakeLock) {
+        return;
+    }
+    try {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => {
+            wakeLock = null;
+        });
+    } catch (error) {
+        wakeLock = null;
+    }
+}
+
+async function releaseWakeLock() {
+    if (!wakeLock) {
+        return;
+    }
+    try {
+        await wakeLock.release();
+    } catch (error) {
+        // The lock may already be released by the browser.
+    }
+    wakeLock = null;
+}
+
+async function playLocalIfAvailable(query) {
+    if (typeof window.playLocalQuery !== "function") {
+        return false;
+    }
+    return window.playLocalQuery(query);
+}
+
+function scheduleRecognitionRestart() {
+    if (!shouldKeepListening()) {
+        return;
+    }
+    clearTimeout(restartTimer);
+    restartTimer = setTimeout(() => {
+        if (!listening && shouldKeepListening()) {
+            startRecognition();
+        }
+    }, 300);
+}
+
+function scheduleUtteranceEnd() {
+    clearTimeout(finalizeTimer);
+    finalizeTimer = setTimeout(() => {
+        const heard = currentTranscript();
+        if (heard) {
+            handleVoiceTranscript(heard);
+        }
+    }, 700);
 }
 
 function maybeHandleLiveCommand(heard) {
-    const command = window.parseVoiceCommand(heard, { wakeOnly: !voiceEnabled });
-    if (CONTROL_TYPES.has(command.type) && (command.type !== "pause" || playerIsBusy() || voiceEnabled)) {
-        clearTimeout(finalizeTimer);
-        handleVoiceTranscript(heard);
-        return true;
+    const command = window.parseVoiceCommand(heard, {
+        wakeOnly: !voiceEnabled,
+        playing: playerIsBusy(),
+    });
+    if (!CONTROL_TYPES.has(command.type)) {
+        return false;
     }
-    return false;
+    if (playerIsBusy() && heard.split(/\s+/).length > 4) {
+        return false;
+    }
+    handleVoiceTranscript(heard);
+    return true;
 }
 
 function startRecognition() {
-    if (!SpeechRecognitionApi || listening || commandInFlight) {
+    if (!SpeechRecognitionApi || listening || commandInFlight || !micReady) {
         return;
     }
     recognition = new SpeechRecognitionApi();
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = navigator.language || "en-IN";
+    recognition.maxAlternatives = 1;
+    recognition.lang = speechRecognitionLang();
     recognition.onresult = (event) => {
         let interim = "";
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
@@ -116,12 +195,29 @@ function startRecognition() {
         interimTranscript = interim.trim();
         const heard = currentTranscript();
         if (heard) {
-            setVoiceStatus(`Listening: "${heard}"`);
+            if (!playerIsBusy() || heard.split(/\s+/).length <= 4) {
+                duckForSpeech();
+            }
+            setVoiceStatus(`Heard: "${heard}"`);
+            if (!maybeHandleLiveCommand(heard)) {
+                scheduleUtteranceEnd();
+            }
         }
-        maybeHandleLiveCommand(heard);
     };
     recognition.onerror = (event) => {
         if (event.error === "no-speech" || event.error === "aborted") {
+            return;
+        }
+        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+            setVoiceStatus("Microphone permission is required for voice commands.", true);
+            return;
+        }
+        if (event.error === "audio-capture") {
+            setVoiceStatus("The microphone is busy. Close other apps using the mic and tap Voice control again.", true);
+            return;
+        }
+        if (event.error === "network") {
+            setVoiceStatus("Speech recognition needs internet. Check the connection and tap Voice control again.", true);
             return;
         }
         setVoiceStatus(`Voice recognition error: ${event.error}`, true);
@@ -129,23 +225,32 @@ function startRecognition() {
     recognition.onend = () => {
         listening = false;
         recognition = null;
-        if (micReady && !commandInFlight && ((vad && vad.speaking) || shouldKeepListening())) {
-            startRecognition();
+        const heard = currentTranscript();
+        if (heard && !commandInFlight) {
+            handleVoiceTranscript(heard);
+            return;
         }
+        scheduleRecognitionRestart();
     };
     try {
         recognition.start();
         listening = true;
-        setVoiceStatus(playerIsBusy() ? "Listening for Stop, Interrupt, Next, or Search." : "Speech detected. Listening...");
+        setVoiceStatus(voiceEnabled ? "Listening... Speak now." : "Microphone on. Say Voice control on, or tap Commands on.");
     } catch (error) {
         listening = false;
-        setVoiceStatus("Could not start speech recognition.", true);
+        recognition = null;
+        setVoiceStatus("Could not start speech recognition. Tap Voice control again.", true);
+        scheduleRecognitionRestart();
     }
 }
 
 async function playByCommand(command) {
     if (command.query) {
-        setVoiceStatus(`Searching and playing "${command.query}"...`);
+        setVoiceStatus(`Looking for "${command.query}"...`);
+        if (await playLocalIfAvailable(command.query)) {
+            setVoiceStatus(`Playing "${command.query}" from downloads.`);
+            return;
+        }
         const found = await window.runYoutubeSearch(command.query);
         if (!found) {
             return;
@@ -153,7 +258,27 @@ async function playByCommand(command) {
         await window.playSearchResult(0);
         return;
     }
-    await window.playSearchResult(command.index || 0);
+    if (typeof command.index === "number") {
+        await window.playSearchResult(command.index);
+        return;
+    }
+    const resumed = await window.resumePlayback();
+    if (!resumed) {
+        await window.playSearchResult(0);
+    }
+}
+
+function enableVoiceCommands() {
+    voiceEnabled = true;
+    refreshVoiceButtons();
+    setVoiceStatus(idleStatus());
+}
+
+function disableVoiceCommands() {
+    voiceEnabled = false;
+    refreshVoiceButtons();
+    restorePlaybackVolume();
+    setVoiceStatus(idleStatus());
 }
 
 async function handleVoiceTranscript(text) {
@@ -164,39 +289,37 @@ async function handleVoiceTranscript(text) {
     if (!spoken) {
         restorePlaybackVolume();
         setVoiceStatus(idleStatus());
+        scheduleRecognitionRestart();
         return;
     }
 
-    const command = window.parseVoiceCommand(spoken, { wakeOnly: !voiceEnabled });
+    const command = window.parseVoiceCommand(spoken, {
+        wakeOnly: !voiceEnabled,
+        playing: playerIsBusy(),
+    });
     if (command.type === "none" || command.type === "ignore") {
         restorePlaybackVolume();
-        setVoiceStatus(idleStatus());
+        setVoiceStatus(voiceEnabled
+            ? `Could not use "${spoken}". Try a song name, Play, or Stop.`
+            : `Heard "${spoken}". Say Voice control on, or tap Commands on.`);
+        scheduleRecognitionRestart();
         return;
     }
     if (command.type === "search" && !command.explicit && playerIsBusy()) {
         restorePlaybackVolume();
         setVoiceStatus("Still playing. Say Stop, Interrupt, Search [song], or Play.");
-        if (shouldKeepListening()) {
-            startRecognition();
-        }
+        scheduleRecognitionRestart();
         return;
     }
 
     commandInFlight = true;
     try {
         if (command.type === "wake") {
-            voiceEnabled = true;
-            voiceToggle.textContent = "Voice control on";
-            voiceToggle.setAttribute("aria-pressed", "true");
-            setVoiceStatus(idleStatus());
+            enableVoiceCommands();
             return;
         }
         if (command.type === "sleep") {
-            voiceEnabled = false;
-            voiceToggle.textContent = "Voice control";
-            voiceToggle.setAttribute("aria-pressed", "false");
-            restorePlaybackVolume(0);
-            setVoiceStatus(idleStatus());
+            disableVoiceCommands();
             return;
         }
         if (command.type === "pause") {
@@ -220,120 +343,55 @@ async function handleVoiceTranscript(text) {
             return;
         }
         if (command.type === "play") {
-            window.pausePlayback();
+            if (!(playerIsBusy() && !command.query && typeof command.index !== "number")) {
+                window.pausePlayback();
+            }
             await playByCommand(command);
             setVoiceStatus(idleStatus());
             return;
         }
         if (command.type === "search") {
             window.pausePlayback();
+            if (!command.explicit && await playLocalIfAvailable(command.query)) {
+                setVoiceStatus(`Playing "${command.query}" from downloads.`);
+                return;
+            }
             setVoiceStatus(`Searching for "${command.query}"...`);
-            await window.runYoutubeSearch(command.query);
-            setVoiceStatus(idleStatus());
+            const found = await window.runYoutubeSearch(command.query);
+            if (!found && await playLocalIfAvailable(command.query)) {
+                setVoiceStatus(`Playing "${command.query}" from downloads.`);
+                return;
+            }
+            setVoiceStatus(`Showing songs for "${command.query}". Say Play or a song name.`);
         }
     } finally {
         commandInFlight = false;
         restorePlaybackVolume();
-        if (shouldKeepListening()) {
-            startRecognition();
-        }
+        scheduleRecognitionRestart();
     }
-}
-
-function scheduleUtteranceEnd() {
-    clearTimeout(finalizeTimer);
-    finalizeTimer = setTimeout(() => {
-        handleVoiceTranscript(currentTranscript());
-    }, 350);
-}
-
-function readRms() {
-    const samples = new Float32Array(analyser.fftSize);
-    analyser.getFloatTimeDomainData(samples);
-    let sum = 0;
-    for (let i = 0; i < samples.length; i += 1) {
-        sum += samples[i] * samples[i];
-    }
-    return Math.sqrt(sum / samples.length);
-}
-
-function monitorVoice() {
-    if (!micReady || !analyser || !vad) {
-        return;
-    }
-    if (commandInFlight) {
-        animationId = requestAnimationFrame(monitorVoice);
-        return;
-    }
-
-    if (shouldKeepListening() && !listening) {
-        startRecognition();
-    }
-
-    const result = vad.process(readRms());
-    if (result.event === "speechstart") {
-        clearTimeout(finalizeTimer);
-        duckForSpeech();
-        if (!listening) {
-            finalTranscript = "";
-            interimTranscript = "";
-            startRecognition();
-        } else {
-            setVoiceStatus(playerIsBusy() ? "Speech detected. Volume lowered so you can be heard." : "Speech detected. Listening...");
-        }
-    } else if (result.event === "speechend") {
-        if (result.valid) {
-            setVoiceStatus("Speech ended. Checking command...");
-            scheduleUtteranceEnd();
-        } else {
-            if (!shouldKeepListening()) {
-                stopRecognition();
-            }
-            finalTranscript = "";
-            interimTranscript = "";
-            restorePlaybackVolume();
-            setVoiceStatus(idleStatus());
-        }
-    }
-    animationId = requestAnimationFrame(monitorVoice);
 }
 
 async function prepareMicrophone() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setVoiceStatus("This browser cannot access the microphone.", true);
-        return;
+    if (!window.isSecureContext) {
+        setVoiceStatus("Voice commands need HTTPS or localhost.", true);
+        return false;
     }
     if (!SpeechRecognitionApi) {
-        setVoiceStatus("Voice commands need Chrome or Edge.", true);
-        return;
+        setVoiceStatus("Voice commands need Chrome. This browser cannot recognize speech.", true);
+        return false;
     }
-    if (!window.VoiceActivityDetector || !window.runYoutubeSearch || !window.parseVoiceCommand) {
+    if (!window.parseVoiceCommand || !window.runYoutubeSearch) {
         setVoiceStatus("Voice control failed to load.", true);
-        return;
+        return false;
     }
 
-    mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-        },
-    });
-    audioContext = new AudioContext();
-    if (audioContext.state === "suspended") {
-        await audioContext.resume();
-    }
-    const source = audioContext.createMediaStreamSource(mediaStream);
-    analyser = audioContext.createAnalyser();
-    analyser.fftSize = 2048;
-    source.connect(analyser);
-    vad = new window.VoiceActivityDetector();
     micReady = true;
     voiceEnabled = false;
-    voiceToggle.textContent = "Voice control";
-    voiceToggle.setAttribute("aria-pressed", "false");
-    setVoiceStatus(idleStatus());
-    monitorVoice();
+    refreshVoiceButtons();
+    await requestWakeLock();
+    setVoiceStatus("Microphone on. Say Voice control on, or tap Commands on. Keep this screen on.");
+    startRecognition();
+    return true;
 }
 
 function disableMicrophone() {
@@ -341,26 +399,13 @@ function disableMicrophone() {
     voiceEnabled = false;
     clearTimeout(finalizeTimer);
     clearTimeout(restoreVolumeTimer);
+    clearTimeout(restartTimer);
     stopRecognition();
+    releaseWakeLock();
     if (typeof window.unduckPlayback === "function") {
         window.unduckPlayback();
     }
-    if (animationId) {
-        cancelAnimationFrame(animationId);
-        animationId = null;
-    }
-    if (mediaStream) {
-        mediaStream.getTracks().forEach((track) => track.stop());
-        mediaStream = null;
-    }
-    if (audioContext) {
-        audioContext.close();
-        audioContext = null;
-    }
-    analyser = null;
-    vad = null;
-    voiceToggle.textContent = "Voice control";
-    voiceToggle.setAttribute("aria-pressed", "false");
+    refreshVoiceButtons();
     setVoiceStatus("Voice control off.");
 }
 
@@ -377,5 +422,46 @@ voiceToggle.addEventListener("click", async () => {
     }
 });
 
+if (voiceOverride) {
+    voiceOverride.addEventListener("click", async () => {
+        try {
+            if (!micReady) {
+                const started = await prepareMicrophone();
+                if (!started) {
+                    return;
+                }
+            }
+            if (voiceEnabled) {
+                disableVoiceCommands();
+            } else {
+                enableVoiceCommands();
+            }
+            if (!listening) {
+                startRecognition();
+            }
+        } catch (error) {
+            disableMicrophone();
+            setVoiceStatus("Microphone permission is required for voice commands.", true);
+        }
+    });
+}
+
+document.addEventListener("visibilitychange", async () => {
+    if (document.visibilityState !== "visible" || !micReady) {
+        return;
+    }
+    await requestWakeLock();
+    setVoiceStatus(idleStatus());
+    scheduleRecognitionRestart();
+});
+
+window.addEventListener("pageshow", () => {
+    if (micReady) {
+        scheduleRecognitionRestart();
+    }
+});
+
+refreshVoiceButtons();
+setVoiceStatus(idleStatus());
 window.handleVoiceTranscript = handleVoiceTranscript;
 })();

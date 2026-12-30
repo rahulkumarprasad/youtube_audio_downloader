@@ -48,10 +48,14 @@ How to use
 1. Open http://localhost:5000
 2. Search for a song, then Play a result to hear it in the bottom player, or Download it.
    Search returns songs only: movies, trailers, and other long non-song videos are filtered out.
-   Click Voice control once to allow the microphone, then say "Voice control on".
-   After that you can say Search [song], Play, Play 2, Next, Previous, Stop, Interrupt, Resume, or Voice control off.
+   Tap Voice control, allow the microphone, then say "Voice control on". The status line shows what was heard.
+   Say "Voice control off" to stop taking song commands. Tap Commands on or Commands off to override those spoken commands.
+   On a phone, open the HTTPS tunnel in Chrome, tap Voice control, and allow the microphone.
+   After commands are on, you can say a song name, Search [song], Play, Play 2, Next, Previous, Stop, Interrupt, or Resume. Hindi commands such as रोको and अगला also work.
+   Home search plays from YouTube. Downloaded files play only on the Downloads page.
    While a song is playing, speaking lowers the volume so Stop and Interrupt can be heard.
-   On the Downloads page you can search downloaded songs with the same Search control, then play them in the browser.
+   On the Downloads page you can search downloaded songs, use the same voice commands, and play local files.
+   Keep the phone screen on for voice commands. A locked phone stops the microphone; unlock the page and listening resumes.
 3. Paste a YouTube URL.
 4. Enable playlist mode for Mix, playlist, or channel collections.
    Playlist-only and channel links switch to playlist mode automatically.
