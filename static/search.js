@@ -203,7 +203,7 @@ function renderResults(results) {
     currentIndex = -1;
     searchResults.innerHTML = "";
     if (!results.length) {
-        setSearchStatus("No YouTube results found.", true);
+        setSearchStatus("No songs found.", true);
         return;
     }
     results.forEach((item, index) => {
@@ -240,7 +240,7 @@ async function runYoutubeSearch(query) {
     searchQuery.value = cleaned;
     searchBtn.disabled = true;
     searchBtn.textContent = "Searching...";
-    setSearchStatus("Searching YouTube...");
+    setSearchStatus("Searching songs...");
     searchResults.innerHTML = "";
     try {
         const response = await fetch(`/search?q=${encodeURIComponent(cleaned)}&limit=10`);
@@ -249,7 +249,7 @@ async function runYoutubeSearch(query) {
             setSearchStatus(payload.message || "Search failed.", true);
             return false;
         }
-        setSearchStatus(`Showing ${payload.results.length} result(s) for "${payload.query}".`);
+        setSearchStatus(`Showing ${payload.results.length} song(s) for "${payload.query}".`);
         renderResults(payload.results || []);
         return true;
     } catch (error) {

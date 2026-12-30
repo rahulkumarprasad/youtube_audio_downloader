@@ -1,6 +1,13 @@
 import unittest
 
-from youtube_search import format_duration, format_views, normalize_search_entry, search_youtube
+from youtube_search import (
+    format_duration,
+    format_views,
+    looks_like_song,
+    normalize_search_entry,
+    search_youtube,
+    song_search_query,
+)
 
 
 class YoutubeSearchTests(unittest.TestCase):
@@ -27,6 +34,32 @@ class YoutubeSearchTests(unittest.TestCase):
     def test_empty_query_rejected(self):
         with self.assertRaises(ValueError):
             search_youtube("   ")
+
+    def test_song_search_query_adds_song_hint(self):
+        self.assertEqual(song_search_query("kabira yeh jawaani hai deewani"), "kabira yeh jawaani hai deewani song")
+        self.assertEqual(song_search_query("tum hi ho lyrics"), "tum hi ho lyrics")
+
+    def test_looks_like_song_keeps_tracks_and_drops_movies(self):
+        self.assertTrue(looks_like_song({
+            "id": "jHNNMj5bNQw",
+            "title": "Kabira Full Song Yeh Jawaani Hai Deewani",
+            "duration": 252,
+        }))
+        self.assertFalse(looks_like_song({
+            "id": "abcdefghijk",
+            "title": "Yeh Jawaani Hai Deewani Full Movie 720p",
+            "duration": 9648,
+        }))
+        self.assertFalse(looks_like_song({
+            "id": "abcdefghijk",
+            "title": "Why KABIRA & YJHD HITS us SOOO HARD?",
+            "duration": 1039,
+        }))
+        self.assertFalse(looks_like_song({
+            "id": "short",
+            "title": "Kabira",
+            "duration": 252,
+        }))
 
 
 if __name__ == "__main__":

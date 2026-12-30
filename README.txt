@@ -46,11 +46,12 @@ How to start
 
 How to use
 1. Open http://localhost:5000
-2. Search YouTube, then Play a result to hear it in the bottom player, or Download it.
+2. Search for a song, then Play a result to hear it in the bottom player, or Download it.
+   Search returns songs only: movies, trailers, and other long non-song videos are filtered out.
    Click Voice control once to allow the microphone, then say "Voice control on".
    After that you can say Search [song], Play, Play 2, Next, Previous, Stop, Interrupt, Resume, or Voice control off.
    While a song is playing, speaking lowers the volume so Stop and Interrupt can be heard.
-   On the Downloads page you can filter songs and play them in the browser.
+   On the Downloads page you can search downloaded songs with the same Search control, then play them in the browser.
 3. Paste a YouTube URL.
 4. Enable playlist mode for Mix, playlist, or channel collections.
    Playlist-only and channel links switch to playlist mode automatically.

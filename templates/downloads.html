@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Downloads</title>
-    <link rel="stylesheet" href="/static/app.css?v=6">
+    <link rel="stylesheet" href="/static/app.css?v=8">
 </head>
 <body>
 <div class="wrap">
@@ -14,8 +14,13 @@
     </div>
 
     <h2>Downloads</h2>
-    <div class="panel">
-        <input type="search" id="downloadFilter" placeholder="Filter downloaded songs">
+    <div class="panel search-box">
+        <h3>Search downloads</h3>
+        <form id="downloadSearchForm" class="search-row">
+            <input type="search" id="downloadFilter" name="q" placeholder="Search downloaded songs">
+            <button id="downloadSearchBtn" type="submit">Search</button>
+        </form>
+        <div id="downloadSearchStatus" class="hint">Search downloaded songs by title.</div>
         <div id="downloadPlayerStatus" class="hint">Play a downloaded song here, or download the file.</div>
         <audio id="downloadAudio" controls preload="none" style="width:100%; margin-top:10px;"></audio>
     </div>
@@ -28,10 +33,10 @@
         {% if playlist.downloaded_at %}
         <p class="hint">Downloaded: {{ playlist.downloaded_at }}</p>
         {% endif %}
-        <ul>
+        <ul class="song-grid">
         {% for video in playlist.videos %}
             <li class="track-row" data-filter-text="{{ video.title }} {{ playlist.name }}">
-                <div>{{ video.title }}</div>
+                <div class="track-title">{{ video.title }}</div>
                 <div class="track-actions">
                     <button type="button" class="playLocal" data-src="/file/{{ video.filename.replace('\\', '/') }}" data-title="{{ video.title }}">Play</button>
                     <a class="button secondary" href="/file/{{ video.filename.replace('\\', '/') }}?download=1">Download</a>
@@ -46,10 +51,10 @@
     {% if singles %}
     <div class="single-files" data-filter-group>
         <h3>Individual Downloads</h3>
-        <ul>
+        <ul class="song-grid">
         {% for video in singles %}
             <li class="track-row" data-filter-text="{{ video.title }}">
-                <div>
+                <div class="track-title">
                     {{ video.title }}
                     {% if video.downloaded_at %}
                     <div class="hint">{{ video.downloaded_at }}</div>
@@ -69,6 +74,6 @@
     <p>No downloads yet.</p>
     {% endif %}
 </div>
-<script src="/static/downloads.js?v=6"></script>
+<script src="/static/downloads.js?v=8"></script>
 </body>
 </html>

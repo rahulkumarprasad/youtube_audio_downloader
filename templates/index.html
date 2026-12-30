@@ -5,7 +5,7 @@
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>YouTube Audio Downloader</title>
-    <link rel="stylesheet" href="/static/app.css?v=6">
+    <link rel="stylesheet" href="/static/app.css?v=8">
 </head>
 <body>
     <div class="wrap">
@@ -22,7 +22,7 @@
         <div class="panel search-box">
             <h3>Search YouTube</h3>
             <form id="searchForm" class="search-row">
-                <input type="search" id="searchQuery" name="q" placeholder="Search YouTube" required>
+                <input type="search" id="searchQuery" name="q" placeholder="Search songs" required>
                 <button id="searchBtn" type="submit">Search</button>
                 <button id="voiceToggle" class="secondary" type="button" aria-pressed="false">Voice control</button>
             </form>
@@ -38,7 +38,7 @@
                 <span>Stop / Interrupt</span>
                 <span>Resume</span>
             </div>
-            <div id="searchStatus" class="hint">Search for a song, artist, or video.</div>
+            <div id="searchStatus" class="hint">Search for a song or artist. Results are songs only.</div>
             <div id="searchResults"></div>
         </div>
 
@@ -85,7 +85,7 @@
 
     <script src="/static/vad.js?v=5"></script>
     <script src="/static/voice_commands.js?v=5"></script>
-    <script src="/static/search.js?v=6"></script>
+    <script src="/static/search.js?v=8"></script>
     <script src="/static/voice.js?v=6"></script>
     <script src="/static/progress.js?v=5"></script>
 </body>
